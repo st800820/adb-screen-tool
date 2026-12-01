@@ -134,8 +134,8 @@ python -m venv .venv
 # 启动 GUI
 .venv/Scripts/python.exe src/adbtool.py
 
-# 离屏渲染 8 张界面截图到 docs/screenshots
-.venv/Scripts/python.exe src/adbtool.py --render docs/screenshots
+# 离屏渲染 8 张界面截图到 assets/screenshots
+.venv/Scripts/python.exe src/adbtool.py --render assets/screenshots
 
 # 真机自检
 .venv/Scripts/python.exe src/adbtool.py --check 192.168.1.100 5555
