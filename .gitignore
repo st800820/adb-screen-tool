@@ -1,0 +1,29 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# ---- 构建产物 ----
+build/
+dist/
+temp/
+*.spec
+*.manifest
+
+# ---- 内置 adb 源文件（Apache-2.0，约 6.8MB 二进制）----
+# 仓库不收录平台相关二进制；请从 https://developer.android.com/tools/releases/platform-tools
+# 自行下载并放入 tools/platform-tools/
+tools/platform-tools/
+
+# ---- 运行时产物 ----
+config.json
+output/
+*.log
+
+# ---- IDE / OS ----
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
