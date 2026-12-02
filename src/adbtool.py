@@ -87,6 +87,19 @@ def asset_path(name: str) -> Path:
     return candidates[-1]
 
 
+def app_subdir(name: str) -> Path:
+    """程序目录下的子目录（打包后 app_dir() 已是 exe 同级，不应再拼 output/）。
+
+    统一走这里，避免出现 output/output/selftest 这类双层嵌套。
+    """
+    d = app_dir() / name
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return d
+
+
 def _ascii_stage_path(suffix: str = "") -> Path:
     """在纯 ASCII 目录里生成一个暂存文件路径。
 
@@ -5078,7 +5091,7 @@ def _check_record(adb, serial, say):
     因此可以验证打包版的真实行为。
     """
     remote = "/sdcard/_adbtool_selftest.mp4"
-    out_dir = app_dir() / "output" / "selftest"
+    out_dir = app_subdir("selftest")
     out_dir.mkdir(parents=True, exist_ok=True)
     local = out_dir / f"record_{datetime.datetime.now():%Y%m%d%H%M%S}.mp4"
     say("    唤醒屏幕（Android 11+ 息屏时 screenrecord 会直接失败）")
@@ -5166,7 +5179,7 @@ def cli_check(argv):
         if ok_all and serial:
             adb.serial = serial
             say("[5] 截屏链路")
-            out_dir = app_dir() / "output" / "selftest"
+            out_dir = app_subdir("selftest")
             out_dir.mkdir(parents=True, exist_ok=True)
             target_png = out_dir / f"{datetime.datetime.now():%Y%m%d%H%M%S}.png"
             data = b""
@@ -5221,7 +5234,7 @@ def cli_check(argv):
     report = "\n".join(lines)
 
     try:
-        report_dir = app_dir() / "output" / "selftest"
+        report_dir = app_subdir("selftest")
         report_dir.mkdir(parents=True, exist_ok=True)
         (report_dir / "check_report.txt").write_text(report, encoding="utf-8")
     except Exception:
@@ -5249,7 +5262,7 @@ def cli_merge_test(argv) -> int:
     在该目录下找 _partNN 命名的 MP4，合并成一个并校验容器结构。
     """
     idx = argv.index("--merge-test")
-    src_dir = Path(argv[idx + 1]) if len(argv) > idx + 1 else app_dir() / "output"
+    src_dir = Path(argv[idx + 1]) if len(argv) > idx + 1 else app_dir()
     print("=" * 60)
     print("ADB Screen Tool 合并模块自检")
     print("=" * 60)
@@ -5299,7 +5312,7 @@ def main():
     render_dir = None
     if "--render" in sys.argv:
         idx = sys.argv.index("--render")
-        render_dir = sys.argv[idx + 1] if len(sys.argv) > idx + 1 else str(app_dir() / "output" / "ui")
+        render_dir = sys.argv[idx + 1] if len(sys.argv) > idx + 1 else str(app_subdir("ui"))
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
     if "--merge-test" in sys.argv:
