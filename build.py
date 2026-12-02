@@ -3,12 +3,20 @@
 
 前置条件：
   1. 已安装依赖： pip install PySide6-Essentials pyinstaller pillow
-  2. platform-tools 已放到 tools/platform-tools/：
+  2. platform-tools 已放到 temp/platform-tools/：
        adb.exe, AdbWinApi.dll, AdbWinUsbApi.dll
      下载地址：https://developer.android.com/tools/releases/platform-tools
 
 用法：
   python build.py
+
+体积策略（相对 v1.0 的 39MB）：
+  · 排除 26 个未使用的 PySide6 模块（Qml/Quick/3D/多媒体/网络…）
+  · 剔除二进制层面的冗余组件：软件 OpenGL 兜底(opengl32sw 7.3MB)、
+    Qt 网络栈(Qt6Network + OpenSSL + TLS 插件 约 3.9MB)、重复的 VC 运行库、
+    冷门图片格式与 Direct2D 平台插件 —— 合计约省 12MB
+  原理：PyInstaller 只支持 --exclude-module（Python 模块），
+        要剔除二进制必须走 .spec 文件在 Analysis 之后过滤 binaries。
 """
 import os
 import shutil
@@ -18,10 +26,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 SRC = ROOT / "src" / "adbtool.py"
-TOOLS = ROOT / "tools" / "platform-tools"
+TOOLS = ROOT / "temp" / "platform-tools"
 DIST = ROOT / "dist"
 WORK = ROOT / "temp" / "build"
-SPEC = ROOT / "temp"
+SPEC_DIR = ROOT / "temp"
+SPEC = SPEC_DIR / "ADB_Screen_Tool.spec"
+ICON = ROOT / "assets" / "app.ico"
 
 REQUIRED = ("adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll")
 
@@ -36,12 +46,109 @@ EXCLUDES = [
     "PySide6.QtSensors", "PySide6.QtSerialPort", "PySide6.QtSql",
     "PySide6.QtWebChannel", "PySide6.QtWebSockets", "PySide6.QtSpatialAudio",
     "PySide6.QtTextToSpeech",
+    # 网络栈：本工具只做本地 adb 通信，不走 Qt 网络
+    "PySide6.QtNetwork", "PySide6.QtOpenGL", "PySide6.QtOpenGLWidgets",
+    "PySide6.QtPrintSupport", "PySide6.QtSvgWidgets", "PySide6.QtXml",
+    "PySide6.QtConcurrent",
 ]
+
+# 需要从打包结果中剔除的二进制（按归一化后的名字后缀/路径匹配）
+DROP_BINARIES = (
+    # 软件 OpenGL 兜底库：仅在无硬件 OpenGL 时被 Qt 动态加载，本工具用 QPainter 绘制，
+    # 不创建 OpenGL 上下文，剔除可省 7.3MB
+    "opengl32sw.dll",
+    # Qt 网络栈 + OpenSSL + TLS 插件：本工具未使用
+    "Qt6Network.dll", "QtNetwork.pyd",
+    "libcrypto-3-x64.dll", "libssl-3-x64.dll",
+    "plugins/tls/", "plugins/networkinformation/",
+    # 备用的 Direct2D 平台插件（Windows 平台插件已足够）
+    "plugins/platforms/qdirect2d.dll",
+    # 冷门图片格式（本工具只处理 PNG/JPG/WEBP/ICO/SVG）
+    "plugins/imageformats/qtiff.dll", "plugins/imageformats/qtga.dll",
+    "plugins/imageformats/qwbmp.dll", "plugins/imageformats/qicns.dll",
+    "plugins/imageformats/qgif.dll",
+    # 触摸屏插件（本工具只做 USB/网络 adb，不做触摸注入）
+    "plugins/generic/qtuiotouchplugin.dll",
+    # 重复的 VC 运行库：PySide6 已自带一份
+    "shiboken6/MSVCP140.dll",
+)
 
 
 def fail(msg: str) -> None:
     print(f"[X] {msg}")
     sys.exit(1)
+
+
+def build_spec() -> str:
+    """生成 .spec 文件：Analysis 之后按 DROP_BINARIES 过滤 binaries。"""
+    binaries = [(str(TOOLS / n), "platform-tools") for n in REQUIRED]
+    drop = ",\n    ".join(repr(x) for x in DROP_BINARIES)
+    text = f'''# -*- mode: python ; coding: utf-8 -*-
+"""自动生成于 build.py，请勿手工修改。"""
+import os
+
+ROOT = {str(ROOT)!r}
+TOOLS = {str(TOOLS)!r}
+
+EXCLUDES = {EXCLUDES!r}
+DROP_BINARIES = (
+    {drop},
+)
+
+
+def _keep(entry):
+    """entry = (name, path, typecode)，name 为包内相对路径。"""
+    name = entry[0].replace("\\\\", "/")
+    low = name.lower()
+    for rule in DROP_BINARIES:
+        r = rule.lower()
+        if low.endswith(r) or ("/" + r) in low or low == r:
+            return False
+    return True
+
+
+a = Analysis(
+    [os.path.join(ROOT, "src", "adbtool.py")],
+    pathex=[],
+    binaries={binaries!r},
+    datas=[],
+    hiddenimports=[],
+    hookspath=[],
+    hooksconfig={{}},
+    runtime_hooks=[],
+    excludes=EXCLUDES,
+    noarchive=False,
+)
+
+_bin = [e for e in a.binaries if _keep(e)]
+_dropped = len(a.binaries) - len(_bin)
+print(f"[i] 二进制剔除：{{_dropped}} 个（保留 {{len(_bin)}} 个）")
+
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    _bin,
+    a.datas,
+    [],
+    name="ADB_Screen_Tool",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=False,
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+    icon={str(ICON)!r},
+    uac_admin=False,
+)
+'''
+    SPEC.write_text(text, encoding="utf-8")
+    return str(SPEC)
 
 
 def main() -> None:
@@ -54,31 +161,15 @@ def main() -> None:
     missing = [n for n in REQUIRED if not (TOOLS / n).exists()]
     if missing:
         fail(f"{TOOLS} 缺少：{', '.join(missing)}")
-    if not (ROOT / "assets" / "app.ico").exists():
+    if not ICON.exists():
         fail("找不到 assets/app.ico")
 
-    DIST.mkdir(parents=True, exist_ok=True)
-    WORK.mkdir(parents=True, exist_ok=True)
-    SPEC.mkdir(parents=True, exist_ok=True)
+    for d in (DIST, WORK, SPEC_DIR):
+        d.mkdir(parents=True, exist_ok=True)
 
-    cmd = [
-        sys.executable, "-m", "PyInstaller",
-        "--onefile", "--windowed", "--noconfirm", "--clean",
-        "--name", "ADB_Screen_Tool",
-        "--icon", str(ROOT / "assets" / "app.ico"),
-    ]
-    # 注意：--specpath 会改变相对路径基准，--add-binary 一律用绝对路径
-    for n in REQUIRED:
-        cmd += ["--add-binary", f"{TOOLS / n};platform-tools"]
-    for m in EXCLUDES:
-        cmd += ["--exclude-module", m]
-    cmd += [
-        "--distpath", str(DIST),
-        "--workpath", str(WORK),
-        "--specpath", str(SPEC),
-        str(SRC),
-    ]
-
+    spec = build_spec()
+    cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean",
+           "--distpath", str(DIST), "--workpath", str(WORK), spec]
     print("[>] 打包中…")
     rc = subprocess.run(cmd, cwd=str(ROOT)).returncode
     if rc != 0:
@@ -87,7 +178,10 @@ def main() -> None:
     exe = DIST / "ADB_Screen_Tool.exe"
     if not exe.exists():
         fail("打包结束但未找到产物")
-    print(f"[OK] 产物：{exe}  {exe.stat().st_size / 1024 / 1024:.1f} MB")
+    mb = exe.stat().st_size / 1024 / 1024
+    print(f"[OK] 产物：{exe}  {mb:.1f} MB")
+    if mb > 30:
+        print("[!] 体积超过 30MB，检查是否有冗余模块被重新收集")
     print("[i] 自检：ADB_Screen_Tool.exe --check <ip[:port]|序列号>")
 
 

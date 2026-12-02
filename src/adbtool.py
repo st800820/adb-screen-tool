@@ -39,14 +39,17 @@ from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QLabel, QPushButton, QLineEdit, QSpinBox,
     QComboBox, QCheckBox, QVBoxLayout, QHBoxLayout, QGridLayout, QStackedWidget,
     QListWidget, QListWidgetItem, QTableWidget, QTableWidgetItem, QHeaderView,
-    QTextEdit, QPlainTextEdit, QGroupBox, QFileDialog,
+    QTextEdit, QPlainTextEdit, QTextBrowser, QGroupBox, QFileDialog,
     QMessageBox, QScrollArea, QFrame, QSizePolicy, QSplitter, QTabWidget,
     QProgressBar, QDialog, QFormLayout, QRadioButton, QButtonGroup,
     QAbstractSpinBox,
 )
 
 APP_NAME = "ADB Screen Tool"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
+APP_AUTHOR = "涛声依旧"
+APP_EMAIL = "st800820@gmail.com"
+APP_REPO = "https://github.com/st800820/adb-screen-tool"
 DEFAULT_IP_PREFIX = ("192", "168")
 REMOTE_TMP = "/sdcard/_adbtool_tmp.png"
 
@@ -138,7 +141,11 @@ class AdbClient:
     # ---------- 定位 ----------
     @staticmethod
     def locate() -> str:
-        """按优先级探测 adb：配置 > 同级 platform-tools > 内置(解压到持久目录) > PATH。"""
+        """按优先级探测 adb：配置 > 同级 platform-tools > 内置(物化到持久目录) > PATH。
+
+        保证「拷贝到任何电脑都能用」：内置 adb 会物化到 %LOCALAPPDATA% 下，
+        不依赖目标机是否安装过 adb，也不依赖 exe 目录是否可写。
+        """
         cfg = Config()
         if cfg["adb_path"] and Path(cfg["adb_path"]).exists():
             return cfg["adb_path"]
@@ -160,6 +167,11 @@ class AdbClient:
         return ""
 
     @staticmethod
+    def bundled_dir() -> Path:
+        """内置 adb 的物化目录（%LOCALAPPDATA%\\ADBScreenTool\\platform-tools）。"""
+        return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ADBScreenTool" / "platform-tools"
+
+    @staticmethod
     def _materialize_bundled() -> str:
         """单文件 exe 内置的 adb 位于临时解压目录，退出即被删除。
 
@@ -174,7 +186,7 @@ class AdbClient:
         src = Path(meipass) / "platform-tools"
         if not (src / "adb.exe").exists():
             return ""
-        dst_root = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ADBScreenTool" / "platform-tools"
+        dst_root = AdbClient.bundled_dir()
         try:
             dst_root.mkdir(parents=True, exist_ok=True)
             for f in src.iterdir():
@@ -185,6 +197,57 @@ class AdbClient:
             return str(dst_root / "adb.exe")
         except Exception:
             return str(src / "adb.exe")
+
+    @staticmethod
+    def install_to_path() -> tuple:
+        """把内置 adb 所在目录加入当前用户的 PATH 环境变量。
+
+        只修改「用户级」PATH（HKCU\\Environment），不碰系统级变量，无需管理员权限，
+        也不影响系统里已有的其他 adb（仅追加，不删除原有条目）。
+
+        返回 (成功?, 说明)。
+        """
+        if os.name != "nt":
+            return False, "仅支持 Windows"
+        adb_dir = AdbClient.bundled_dir()
+        if not (adb_dir / "adb.exe").exists():
+            return False, "内置 adb 尚未就绪，请先启动一次本软件"
+        try:
+            import winreg
+        except ImportError:
+            return False, "当前 Python 缺少 winreg 模块"
+
+        target = str(adb_dir)
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0,
+                                winreg.KEY_READ | winreg.KEY_WRITE) as key:
+                try:
+                    current, _ = winreg.QueryValueEx(key, "PATH")
+                except FileNotFoundError:
+                    current = ""
+                current = current or ""
+                parts = [p for p in current.split(";") if p.strip()]
+                if any(p.rstrip("\\").lower() == target.rstrip("\\").lower() for p in parts):
+                    return True, "PATH 中已包含该目录，未重复添加"
+                parts.append(target)
+                winreg.SetValueEx(key, "PATH", 0, winreg.REG_EXPAND_SZ,
+                                  ";".join(parts))
+            # 通知资源管理器刷新环境变量
+            try:
+                import ctypes
+                HWND_BROADCAST, WM_SETTINGCHANGE = 0xFFFF, 0x1A
+                ctypes.windll.user32.SendMessageTimeoutW(
+                    HWND_BROADCAST, WM_SETTINGCHANGE, 0, "Environment", 2, 5000, None)
+            except Exception:
+                pass
+            return True, f"已添加 {target} 到当前用户 PATH（新开终端生效）"
+        except Exception as exc:
+            return False, f"写入失败：{exc}"
+
+    @staticmethod
+    def path_has_adb() -> bool:
+        """系统 PATH 中是否已存在 adb。"""
+        return bool(shutil.which("adb"))
 
     def version(self) -> str:
         """返回 adb 版本号，如 '1.0.41'。"""
@@ -295,6 +358,36 @@ class AdbClient:
     def shell(self, cmd: str, timeout: int = 30) -> str:
         rc, out, err = self.run(self._s(["shell", cmd]), timeout=timeout)
         return out if rc == 0 else (err or out)
+
+    def shell_on(self, serial: str, cmd: str, timeout: int = 30) -> str:
+        """对指定 serial 执行 shell 命令（不改动 self.serial，避免并发互相污染）。"""
+        if not serial:
+            return ""
+        rc, out, err = self.run(["-s", serial, "shell", cmd], timeout=timeout)
+        return out if rc == 0 else (err or out)
+
+    def getprop_all(self, serial: str = "", timeout: int = 20) -> dict:
+        """一次性读取全部系统属性（getprop 无参数输出全量），返回 {属性: 值}。
+
+        比逐个 getprop 快一个数量级：设备端只跑一次命令，解析在本地完成。
+        """
+        target = serial or self.serial
+        if not target:
+            return {}
+        rc, out, _ = self.run(["-s", target, "shell", "getprop"], timeout=timeout)
+        if rc != 0:
+            return {}
+        props = {}
+        for line in out.splitlines():
+            line = line.strip()
+            if not line.startswith("[") or "]: [" not in line:
+                continue
+            key, _, rest = line.partition("]: [")
+            key = key.lstrip("[").strip()
+            val = rest.rstrip("]").strip()
+            if key:
+                props[key] = val
+        return props
 
     def pull(self, remote: str, local: str, timeout: int = 120):
         return self.run(self._s(["pull", remote, local]), timeout=timeout)
@@ -1321,7 +1414,8 @@ class InfoPage(BasePage):
             self.grid.addWidget(c, i // 3, i % 3)
             self.fields[name] = v
         # 动态项
-        for name in ("屏幕分辨率", "内存", "存储", "电池", "网络", "运行时间"):
+        for name in ("屏幕分辨率", "内存", "存储", "电池", "网络", "运行时间",
+                     "Root 状态", "硬件类型"):
             c = Card(name)
             v = QLabel("—")
             v.setObjectName("InfoValue")
@@ -1350,6 +1444,18 @@ class InfoPage(BasePage):
             up = adb.shell("cat /proc/uptime").strip()
             load = adb.shell("cat /proc/loadavg").strip()
             data["运行时间"] = f"{up}　负载 {load[:48]}"
+
+            probe = DeviceProbe(adb)
+            try:
+                verdict, evidence = probe.detect_root()
+                data["Root 状态"] = f"{verdict}　（{evidence}）"
+            except Exception as exc:
+                data["Root 状态"] = f"检测失败：{exc}"
+            try:
+                kind, why = probe.detect_type()
+                data["硬件类型"] = f"{kind}　（{why}）"
+            except Exception as exc:
+                data["硬件类型"] = f"检测失败：{exc}"
             return data
 
         def done(data):
@@ -1448,6 +1554,563 @@ class InfoPage(BasePage):
         self.main.banner.show_msg(f"报告已导出：{path}", "ok", 5000)
 
 
+# ---------------------------------------------------------------- 设备探测
+
+# su 二进制常见安装位置（部分设备无 which 命令，故逐路径用 ls 探测）
+SU_PATHS = (
+    "/system/xbin/su",
+    "/system/bin/su",
+    "/sbin/su",
+    "/su/bin/su",
+    "/system/sbin/su",
+    "/vendor/bin/su",
+    "/data/local/xbin/su",
+    "/data/local/bin/su",
+    "/system/app/Superuser.apk",
+    "/system/app/SuperSU",
+    "/system/priv-app/Superuser.apk",
+    "/sbin/.magisk",
+    "/debug_ramdisk/.magisk",
+)
+
+# root 管理器包名（已安装 Magisk/SuperSU 往往是已 root 的强信号）
+ROOT_PKGS = (
+    "com.topjohnwu.magisk",
+    "eu.chainfire.supersu",
+    "com.noshufou.android.su",
+    "com.koushikdutta.superuser",
+    "com.thirdparty.superuser",
+    "com.zhpk.superuser",
+)
+
+# 硬件类型判定用的 getprop 键
+TYPE_PROPS = {
+    "characteristics": "ro.build.characteristics",
+    "category": "ro.product.category",
+    "model": "ro.product.model",
+    "device": "ro.product.device",
+    "manufacturer": "ro.product.manufacturer",
+    "brand": "ro.product.brand",
+    "platform": "ro.board.platform",
+    "boot_hw": "ro.boot.hardware",
+    "hardware": "ro.hardware",
+    "product_name": "ro.product.name",
+    "build_type": "ro.build.type",
+    "sdk": "ro.build.version.sdk",
+}
+
+# TV Box 常见 SoC / 平台代号（信号强于 characteristics 的 "tablet"）
+BOX_SOCS = (
+    "amlogic", "bigfish", "meson", "mstar", "hi3798", "hi3516", "hisilicon",
+    "7260", "7265", "sun8i", "sun50", "allwinner", "rockchip", "tegra3",
+    "mt5891", "mt5652", "s905", "s905x", "s912", "ms8626", "t962", "v963",
+    "rtd1295", "brcm", "cavium",
+)
+
+# TV Box 常见型号/品牌字样
+BOX_MODEL_HINTS = (
+    "mibox", "m1508", "m1518", "h96", "q96", "x96", "tx3", "tx6", "tx9",
+    "tx12", "t95", "t96", "tv box", "tvbox", "iptv", "zido", "km100",
+    "gm300", "octopus", "vontar", "rk3318", "a95x", "x96 mini",
+)
+
+
+class DeviceProbe:
+    """设备属性探测：root 状态、硬件类型、存储占用。
+
+    所有解析都在 Python 侧完成，设备端只执行无管道的简单命令，
+    以兼容 Android 4.4 等缺少 head/tail/awk 的旧设备。
+    """
+
+    def __init__(self, adb):
+        self.adb = adb
+
+    # ---------- root 检测 ----------
+    def detect_root(self) -> tuple:
+        """返回 (结论, 依据说明)。结论取值：已 root / 疑似 root / 未 root。"""
+        adb = self.adb
+        evidence = []
+
+        # 1) su 二进制是否存在
+        found_su = []
+        for path in SU_PATHS:
+            out = adb.shell(f"ls {path}", timeout=10)
+            text = (out or "").strip()
+            if text and "No such file" not in text and "not found" not in text \
+                    and "Permission denied" not in text and "Permission" not in text:
+                found_su.append(path)
+        if found_su:
+            evidence.append("发现 su/root 组件：" + "、".join(found_su[:4]))
+
+        # 2) 已安装 root 管理器
+        for pkg in ROOT_PKGS:
+            out = adb.shell(f"pm list packages {pkg}", timeout=15)
+            if pkg in (out or ""):
+                evidence.append(f"已安装 root 管理器：{pkg}")
+                break
+
+        # 3) 系统属性特征
+        tags = adb.getprop("ro.build.tags")
+        if tags and tags not in ("release-keys",):
+            evidence.append(f"ro.build.tags = {tags}（非官方签名）")
+        debuggable = adb.getprop("ro.debuggable")
+        if debuggable == "1":
+            evidence.append("ro.debuggable = 1（userdebug/eng 版本）")
+        build_type = adb.getprop("ro.build.type")
+        if build_type in ("userdebug", "eng"):
+            evidence.append(f"ro.build.type = {build_type}")
+
+        # 4) 当前 shell 是否已是 root
+        id_out = adb.shell("id", timeout=10)
+        if "uid=0(" in (id_out or ""):
+            evidence.append("当前 shell 已是 uid=0（root）")
+            return "已 root", "；".join(evidence)
+
+        if found_su or any("root 管理器" in e for e in evidence):
+            return "疑似 root", "；".join(evidence) if evidence else "检测到 root 相关组件"
+        if evidence:
+            return "疑似 root", "；".join(evidence)
+        return "未 root", "未发现 su 二进制、root 管理器或非官方签名特征"
+
+    # ---------- 硬件类型推断 ----------
+    def detect_type(self) -> tuple:
+        """根据系统属性推断硬件类型，返回 (类型, 判定依据)。
+
+        判定优先级（信号强度递减）：
+            Android TV 官方特征 → TV Box 芯片平台 → 官方类别 → 电话/触摸屏 → 屏幕尺寸
+        注意：不少 TV Box 的 ro.build.characteristics 被写成 "tablet"，
+        因此芯片平台信号必须优先于 characteristics，否则会把机顶盒误判成平板。
+        """
+        adb = self.adb
+        p = {k: adb.getprop(v) for k, v in TYPE_PROPS.items()}
+        chars = (p.get("characteristics") or "").lower()
+        category = (p.get("category") or "").lower()
+        model = (p.get("model") or "")
+        board = (p.get("platform") or "").lower()
+        boot_hw = (p.get("boot_hw") or "").lower()
+        hw = (p.get("hardware") or "").lower()
+        name = (p.get("product_name") or "").lower()
+        reason = []
+
+        # 特征位判定（Android 官方定义，最可靠）
+        if "tv" in chars.split() or category == "tv" or "television" in category:
+            return "电视 / 机顶盒", f"ro.build.characteristics={chars or '空'}，ro.product.category={category or '空'}"
+        if "automotive" in chars.split() or category == "automotive":
+            return "车载设备", "characteristics 含 automotive"
+        if "watch" in chars.split() or category == "watch":
+            return "智能手表", "characteristics 含 watch"
+
+        feats = adb.shell("pm list features", timeout=20)
+        if not feats or "feature:" not in feats:
+            return "未知（设备信息读取失败）", "pm list features 无返回，可能已掉线"
+        has_telephony = "android.hardware.telephony" in feats
+        has_tv = "android.hardware.television" in feats
+        has_touch = "android.hardware.touchscreen" in feats
+        if has_tv:
+            return "电视 / 机顶盒", "pm list features 含 android.hardware.television"
+
+        # TV Box 芯片平台：机顶盒最典型的信号，且强于 characteristics 的 "tablet"
+        platform_txt = " / ".join(x for x in (p.get("platform"), p.get("boot_hw"),
+                                              p.get("hardware")) if x)
+        if any(k in platform_txt.lower() for k in BOX_SOCS):
+            if not has_telephony:
+                reason.append(f"芯片平台 {platform_txt} 属 TV Box 常用 SoC")
+                reason.append("无电话功能模块")
+                if model:
+                    reason.append(f"型号 {model}")
+                return "机顶盒 / 电视盒子", "；".join(reason)
+            reason.append(f"芯片平台 {platform_txt} 属 TV Box 常用 SoC")
+
+        # 官方类别
+        if category == "tablet" or "tablet" in chars.split():
+            return "平板", f"ro.product.category={category or '空'}，characteristics={chars or '空'}"
+
+        # 型号字样（TV Box / MBOX / H96 等）
+        if any(k in (model + " " + name).lower() for k in BOX_MODEL_HINTS):
+            reason.append(f"型号 {model or name} 属于常见 TV Box 命名")
+
+        # 屏幕尺寸与密度
+        size_text = adb.shell("wm size", timeout=10)
+        density_text = adb.shell("wm density", timeout=10)
+        w, h = self._parse_size(size_text)
+        dpi = self._parse_density(density_text)
+        diag = ((w ** 2 + h ** 2) ** 0.5 / dpi) if w and h and dpi else 0
+        if diag:
+            reason.append(f"屏幕 {w}×{h} @{dpi}dpi（对角约 {diag:.1f} 英寸）")
+
+        if has_telephony:
+            if diag >= 7:
+                return "平板（带通话）", f"具备电话功能且屏幕对角 {diag:.1f} 英寸"
+            return "手机", "具备 android.hardware.telephony 电话功能"
+        if has_touch and diag >= 7:
+            return "平板", f"触摸屏设备，屏幕对角 {diag:.1f} 英寸"
+        if has_touch:
+            return "手机", "具备触摸屏，无电话功能模块"
+        if reason:
+            return "机顶盒 / 电视盒子", "；".join(reason)
+        return "手机 / 平板（无法确定）", "；".join(reason) if reason else "属性不足以判定"
+
+    @staticmethod
+    def _parse_size(text):
+        for line in (text or "").splitlines():
+            if "size" in line and "x" in line:
+                for part in line.split(":"):
+                    part = part.strip()
+                    if "x" in part and part.replace("x", "").replace(" ", "").isdigit():
+                        dims = part.split()
+                        if len(dims) == 2:
+                            return int(dims[0]), int(dims[1])
+                        if "x" in dims[0]:
+                            a, b = dims[0].split("x")
+                            if a.isdigit() and b.isdigit():
+                                return int(a), int(b)
+        return 0, 0
+
+    @staticmethod
+    def _parse_density(text):
+        for line in (text or "").splitlines():
+            if "density" in line and ":" in line:
+                val = line.split(":")[1].strip()
+                if val.isdigit():
+                    return int(val)
+        return 0
+
+    # ---------- 存储统计 ----------
+    def storage(self) -> tuple:
+        """返回 (总量字节, 已用字节, 可用字节, 占比%)，取 /data 分区。
+
+        df 输出在不同 Android 版本上格式差异很大：
+            Android 6+： Filesystem 1K-blocks Used Available Use% Mounted on
+            Android 4.x： Filesystem Size Used Free Blksize      （人类可读，如 2.0G）
+        故两种格式都要支持。
+        """
+        out = self.adb.shell("df", timeout=20)
+        total = used = avail = 0
+
+        for line in (out or "").splitlines():
+            parts = line.split()
+            if len(parts) < 4:
+                continue
+
+            # --- 新格式：数值列 + 末列挂载点 ---
+            if parts[-1].startswith("/"):
+                nums = [p for p in parts[1:-1] if p.isdigit()]
+                if len(nums) >= 3:
+                    total, used, avail = (int(nums[0]) * 1024, int(nums[1]) * 1024,
+                                          int(nums[2]) * 1024)
+                    if parts[-1] in ("/data", "/storage/emulated/0", "/sdcard"):
+                        break
+                    total = used = avail = 0
+                continue
+
+            # --- 旧格式：首列挂载点 + 人类可读容量 ---
+            if not parts[0].startswith("/"):
+                continue
+            sizes = [p for p in parts[1:4]]
+            vals = []
+            for s in sizes:
+                v = self._parse_human_size(s)
+                if v is None:
+                    break
+                vals.append(v)
+            if len(vals) == 3 and parts[0] in ("/data", "/storage/emulated/0", "/sdcard"):
+                total, used, avail = vals
+                break
+
+        if not total:
+            out2 = self.adb.shell("df /data", timeout=20)
+            for line in (out2 or "").splitlines():
+                parts = line.split()
+                if len(parts) < 4 or not parts[0].startswith("/"):
+                    continue
+                nums = [p for p in parts[1:-1] if p.isdigit()]
+                if len(nums) >= 3:
+                    total, used, avail = (int(nums[0]) * 1024, int(nums[1]) * 1024,
+                                          int(nums[2]) * 1024)
+                    break
+                vals = [self._parse_human_size(p) for p in parts[1:4]]
+                if all(v is not None for v in vals):
+                    total, used, avail = vals
+                    break
+
+        pct = (used / total * 100) if total else 0.0
+        return total, used, avail, pct
+
+    @staticmethod
+    def _parse_human_size(text):
+        """解析 '2.0G' / '281.2M' / '496.2M' 这类容量字符串为字节。"""
+        text = (text or "").strip()
+        if not text:
+            return None
+        mult = {"K": 1024, "M": 1024 ** 2, "G": 1024 ** 3, "T": 1024 ** 4}
+        unit = text[-1].upper()
+        if unit in mult:
+            try:
+                return int(float(text[:-1]) * mult[unit])
+            except ValueError:
+                return None
+        try:
+            return int(text)
+        except ValueError:
+            return None
+
+
+def human_size(num: int) -> str:
+    """字节数转可读字符串。"""
+    if num <= 0:
+        return "—"
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if num < 1024 or unit == "TB":
+            return f"{num:.1f} {unit}" if unit != "B" else f"{num} B"
+        num /= 1024.0
+    return f"{num:.1f} TB"
+
+
+# ---------------------------------------------------------------- 局域网扫描页
+
+class ScanPage(BasePage):
+    """局域网设备扫描：并发探测 5555 端口，结果表格化并可直接连接使用。"""
+
+    COLS = ("IP 地址", "型号", "硬件类型", "Android 版本", "状态", "操作")
+
+    def __init__(self, main):
+        super().__init__(main)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 16, 16, 16)
+        root.setSpacing(12)
+
+        # ---- 控制条 ----
+        bar = QHBoxLayout()
+        lbl = QLabel("网段前缀")
+        lbl.setObjectName("FieldLabel")
+        bar.addWidget(lbl)
+        self.prefix_edit = QLineEdit(self._default_prefix())
+        self.prefix_edit.setObjectName("FieldInput")
+        self.prefix_edit.setMaximumWidth(160)
+        self.prefix_edit.setPlaceholderText("例如 192.168.1")
+        bar.addWidget(self.prefix_edit)
+
+        self.port_spin = QSpinBox()
+        self.port_spin.setRange(1, 65535)
+        self.port_spin.setValue(5555)
+        self.port_spin.setFixedWidth(76)
+        self.port_spin.setAlignment(Qt.AlignCenter)
+        self.port_spin.setObjectName("FieldInput")
+        pl = QLabel("端口")
+        pl.setObjectName("FieldLabel")
+        bar.addWidget(pl)
+        bar.addWidget(self.port_spin)
+
+        self.btn_scan = QPushButton("开始扫描")
+        self.btn_scan.setObjectName("PrimaryButton")
+        self.btn_scan.clicked.connect(self.start_scan)
+        bar.addWidget(self.btn_scan)
+
+        self.btn_stop = QPushButton("停止")
+        self.btn_stop.setObjectName("GhostButton")
+        self.btn_stop.setEnabled(False)
+        self.btn_stop.clicked.connect(self.stop_scan)
+        bar.addWidget(self.btn_stop)
+        bar.addStretch(1)
+        root.addLayout(bar)
+
+        self.status_lbl = QLabel("就绪。扫描将探测所填网段内所有主机的指定 TCP 端口。")
+        self.status_lbl.setObjectName("Hint")
+        root.addWidget(self.status_lbl)
+
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.progress.setVisible(False)
+        root.addWidget(self.progress)
+
+        # ---- 结果表 ----
+        self.table = QTableWidget(0, len(self.COLS))
+        self.table.setHorizontalHeaderLabels(list(self.COLS))
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        hh = self.table.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(1, QHeaderView.Stretch)
+        hh.setSectionResizeMode(2, QHeaderView.Stretch)
+        hh.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(5, QHeaderView.ResizeToContents)
+        root.addWidget(self.table, 1)
+
+        tip = QLabel(
+            "使用方式：扫描到设备后点击「连接」，本软件会自动完成 adb 连接并切换到该设备；"
+            "连接成功后即可在左侧各功能页对这台设备继续操作（截屏、应用、性能监控等）。"
+            "若设备未开启网络调试，需先在设备端设置中打开「ADB 调试（网络）」。")
+        tip.setObjectName("Hint")
+        tip.setWordWrap(True)
+        root.addWidget(tip)
+
+        self.results = []
+        self._running = False
+
+    def _default_prefix(self):
+        ip = self.main.ip_input.value()
+        if self.main.ip_input.is_valid():
+            return ".".join(ip.split(".")[:3])
+        return ".".join(DEFAULT_IP_PREFIX)
+
+    def start_scan(self):
+        if self._running:
+            return
+        prefix = self.prefix_edit.text().strip()
+        parts = prefix.split(".")
+        if len(parts) != 3 or not all(p.isdigit() and 0 <= int(p) <= 255 for p in parts):
+            QMessageBox.warning(self, "网段格式错误",
+                                "请输入三段网段前缀，例如 192.168.1")
+            return
+        port = self.port_spin.value()
+        self._running = True
+        self.btn_scan.setEnabled(False)
+        self.btn_stop.setEnabled(True)
+        self.progress.setVisible(True)
+        self.progress.setValue(0)
+        self.status_lbl.setText(f"正在扫描 {prefix}.0/24 的 {port} 端口…")
+        self.table.setRowCount(0)
+        self.results = []
+
+        def job():
+            from concurrent.futures import ThreadPoolExecutor
+            hosts = [f"{prefix}.{i}" for i in range(1, 255)]
+
+            def probe(host):
+                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                s.settimeout(0.4)
+                try:
+                    s.connect((host, port))
+                    return host
+                except Exception:
+                    return None
+                finally:
+                    s.close()
+
+            with ThreadPoolExecutor(max_workers=64) as pool:
+                hits = [h for h in pool.map(probe, hosts) if h]
+            return hits
+
+        def done(hits):
+            self._running = False
+            self.btn_scan.setEnabled(True)
+            self.btn_stop.setEnabled(False)
+            self.progress.setVisible(False)
+            if not hits:
+                self.status_lbl.setText(f"扫描完成：{prefix}.0/24 未发现开放的 {port} 端口。")
+                self.main.banner.show_msg(
+                    f"扫描 {prefix}.0/24 未发现开放的 {port} 端口", "err", 8000)
+                return
+            self.status_lbl.setText(
+                f"扫描完成：发现 {len(hits)} 个开放 {port} 端口的主机，正在读取设备信息…")
+            self._probe_devices(hits)
+
+        self.worker(job, on_done=done,
+                    on_fail=lambda e: (self._running and setattr(self, "_running", False),
+                                        self.btn_scan.setEnabled(True),
+                                        self.btn_stop.setEnabled(False),
+                                        self.progress.setVisible(False),
+                                        self.status_lbl.setText(f"扫描失败：{e}")))
+
+    def stop_scan(self):
+        self._running = False
+        self.btn_scan.setEnabled(True)
+        self.btn_stop.setEnabled(False)
+        self.status_lbl.setText("扫描已中止。")
+
+    def _probe_devices(self, hits):
+        """对每个命中主机执行 adb connect 并读取设备信息。"""
+        def job():
+            adb = self.adb
+            rows = []
+            for host in hits:
+                ok, msg, target = adb.connect(host, self.port_spin.value())
+                if not ok:
+                    rows.append((host, "—", "—", "—", f"连接失败：{msg[:40]}", None))
+                    continue
+                state = adb.get_state(target)
+                if state != "device":
+                    rows.append((host, "—", "—", "—", f"状态 {state or '未知'}", target))
+                    continue
+                probe = DeviceProbe(adb)
+                adb.serial = target
+                model = adb.getprop("ro.product.model") or "—"
+                ver = adb.getprop("ro.build.version.release") or "—"
+                try:
+                    kind, _why = probe.detect_type()
+                except Exception:
+                    kind = "—"
+                rows.append((host, model, kind, ver, "可连接", target))
+            return rows
+
+        def done(rows):
+            self.results = rows
+            self.table.setRowCount(len(rows))
+            for r, row in enumerate(rows):
+                for c, val in enumerate(row[:5]):
+                    self.table.setItem(r, c, QTableWidgetItem(str(val)))
+                btn = QPushButton("连接")
+                btn.setObjectName("PrimaryButton")
+                btn.setFixedHeight(26)
+                btn.setEnabled(bool(row[5]))
+                btn.clicked.connect(lambda _=False, host=row[0], target=row[5]:
+                                   self.connect_device(host, target))
+                wrap = QWidget()
+                lay = QHBoxLayout(wrap)
+                lay.setContentsMargins(0, 0, 0, 0)
+                lay.addWidget(btn)
+                self.table.setCellWidget(r, 5, wrap)
+            connected = sum(1 for r in rows if r[4] == "可连接")
+            self.status_lbl.setText(
+                f"扫描完成：共 {len(rows)} 个开放端口主机，其中 {connected} 个可正常连接。"
+                f"点击「连接」即可切换到该设备继续操作。")
+            self.main.banner.show_msg(
+                f"扫描完成：{len(rows)} 个开放端口，{connected} 个可连接", "ok", 8000)
+
+        self.worker(job, on_done=done,
+                    on_fail=lambda e: self.status_lbl.setText(f"读取设备信息失败：{e}"))
+
+    def connect_device(self, host, target):
+        """连接扫描到的设备，并回填到顶部连接条。"""
+        ip = host.split(".")[0:3]
+        try:
+            self.main.ip_input.set_value(".".join(ip))
+            self.main.ip_input.port.setValue(self.port_spin.value())
+        except Exception:
+            pass
+        self.main.banner.show_msg(f"正在连接 {target} …", "busy", 0)
+        self.main.set_busy(True, "连接中…")
+
+        def job():
+            adb = self.adb
+            ok, msg, tgt = adb.connect(host, self.port_spin.value())
+            state = adb.get_state(tgt)
+            return ok, msg, tgt, state
+
+        def done(res):
+            ok, msg, tgt, state = res
+            self.main.set_busy(False)
+            if ok and state == "device":
+                self.main.connected = True
+                self.main.serial = tgt
+                self.main.adb.serial = tgt
+                self.main.btn_disconnect.setEnabled(True)
+                self.main._update_device_chip()
+                self.main.banner.show_msg(f"已连接 {tgt}，可继续使用左侧各功能页。", "ok", 8000)
+                self.main.refresh_devices()
+                self.main.pages[3].refresh()
+                self.main.nav.setCurrentRow(0)
+            else:
+                self.main.banner.show_msg(f"连接失败：{msg}", "err", 8000)
+
+        self.worker(job, on_done=done,
+                    on_fail=lambda e: (self.main.set_busy(False),
+                                       self.main.banner.show_msg(f"连接异常：{e}", "err", 8000)))
+
+
 # ---------------------------------------------------------------- 性能监控页
 
 class CpuSampler:
@@ -1538,15 +2201,39 @@ class PerfPage(BasePage):
         self.m_mem = MetricCard("内存占用", "%", "#16A34A")
         self.m_batt = MetricCard("电池电量", "%", "#D97706")
         self.m_net = MetricCard("下行速率", "KB/s", "#0EA5E9")
-        for m in (self.m_cpu, self.m_mem, self.m_batt, self.m_net):
+        self.m_disk = MetricCard("存储占用", "%", "#9333EA")
+        for m in (self.m_cpu, self.m_mem, self.m_batt, self.m_net, self.m_disk):
             cards.addWidget(m)
         root.addLayout(cards)
+
+        # 存储明细条：总量 / 已用 / 可用
+        disk_card = Card("存储空间")
+        disk_row = QHBoxLayout()
+        self.disk_total = QLabel("总量 —")
+        self.disk_used = QLabel("已用 —")
+        self.disk_free = QLabel("可用 —")
+        for lbl, color in ((self.disk_total, "#111827"), (self.disk_used, "#B91C1C"),
+                           (self.disk_free, "#15803D")):
+            lbl.setObjectName("DiskStat")
+            lbl.setStyleSheet(f"color:{color};font-size:13px;font-weight:600;")
+            disk_row.addWidget(lbl)
+        disk_row.addStretch(1)
+        disk_card.add_layout(disk_row)
+        self.disk_bar = QProgressBar()
+        self.disk_bar.setRange(0, 100)
+        self.disk_bar.setValue(0)
+        self.disk_bar.setFormat("存储占用 %p%")
+        self.disk_bar.setTextVisible(True)
+        disk_card.add(self.disk_bar)
+        root.addWidget(disk_card)
 
         charts = QHBoxLayout()
         self.c_cpu = Sparkline("CPU 占用趋势", "#2563EB", "%")
         self.c_mem = Sparkline("内存占用趋势", "#16A34A", "%")
+        self.c_disk = Sparkline("存储占用趋势", "#9333EA", "%")
         charts.addWidget(self.c_cpu)
         charts.addWidget(self.c_mem)
+        charts.addWidget(self.c_disk)
         root.addLayout(charts, 1)
 
         self.history = []
@@ -1583,20 +2270,28 @@ class PerfPage(BasePage):
             mem = self._parse_mem(adb)
             batt = self._parse_batt(adb)
             net = self._parse_net(adb)
-            return cpu, mem, batt, net
+            total, used, avail, pct = DeviceProbe(adb).storage()
+            return cpu, mem, batt, net, (total, used, avail, pct)
 
         def done(res):
-            cpu, mem, batt, net = res
+            cpu, mem, batt, net, disk = res
             if cpu is not None:
                 self.last_cpu = cpu
+            total, used, avail, pct = disk
             self.m_cpu.set_value(f"{self.last_cpu:.1f}", "总占用")
             self.m_mem.set_value(f"{mem:.1f}", "已用比例")
             self.m_batt.set_value(f"{batt:.0f}", "电量")
             self.m_net.set_value(f"{net:.1f}", "KB/s")
+            self.m_disk.set_value(f"{pct:.1f}", "已用比例")
+            self.disk_total.setText(f"总量 {human_size(total)}")
+            self.disk_used.setText(f"已用 {human_size(used)}")
+            self.disk_free.setText(f"可用 {human_size(avail)}")
+            self.disk_bar.setValue(int(pct))
             self.c_cpu.set_data(self.c_cpu.data + [self.last_cpu])
             self.c_mem.set_data(self.c_mem.data + [mem])
+            self.c_disk.set_data(self.c_disk.data + [pct])
             self.history.append(
-                (datetime.datetime.now(), self.last_cpu, mem, batt, net))
+                (datetime.datetime.now(), self.last_cpu, mem, batt, net, pct))
 
         self.worker(job, on_done=done, on_fail=lambda e: None)
 
@@ -1664,9 +2359,11 @@ class PerfPage(BasePage):
         if not path:
             return
         with open(path, "w", encoding="utf-8-sig", newline="") as f:
-            f.write("时间,CPU%,内存%,电池%,下行KBps\n")
-            for ts, cpu, mem, batt, net in self.history:
-                f.write(f"{ts:%Y-%m-%d %H:%M:%S},{cpu:.2f},{mem:.2f},{batt:.0f},{net:.2f}\n")
+            f.write("时间,CPU%,内存%,电池%,下行KBps,存储占用%\n")
+            for row in self.history:
+                ts, cpu, mem, batt, net, disk = row
+                f.write(f"{ts:%Y-%m-%d %H:%M:%S},{cpu:.2f},{mem:.2f},"
+                        f"{batt:.0f},{net:.2f},{disk:.2f}\n")
         self.main.banner.show_msg(f"CSV 已导出：{path}", "ok", 5000)
 
 
@@ -1975,7 +2672,18 @@ class LogPage(BasePage):
 class SettingsPage(BasePage):
     def __init__(self, main):
         super().__init__(main)
-        root = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        outer.addWidget(scroll)
+
+        host = QWidget()
+        scroll.setWidget(host)
+        root = QVBoxLayout(host)
         root.setContentsMargins(16, 16, 16, 16)
         root.setSpacing(14)
 
@@ -1992,14 +2700,14 @@ class SettingsPage(BasePage):
         self.save_dir_edit = QLineEdit(str(self.main.save_dir()))
         self.save_dir_edit.setObjectName("FieldInput")
         form.addRow("默认截图目录", self.save_dir_edit)
-        row = QHBoxLayout()
+        pick_row = QHBoxLayout()
         pick = QPushButton("浏览…")
         pick.setObjectName("GhostButton")
         pick.clicked.connect(self.pick_dir)
-        row.addWidget(pick)
-        row.addStretch(1)
+        pick_row.addWidget(pick)
+        pick_row.addStretch(1)
         wrap = QWidget()
-        wrap.setLayout(row)
+        wrap.setLayout(pick_row)
         form.addRow("", wrap)
         card.add_layout(form)
 
@@ -2009,18 +2717,101 @@ class SettingsPage(BasePage):
         card.add(save_btn)
         root.addWidget(card)
 
-        about = Card("关于")
-        info = QLabel(
-            f"<b>{APP_NAME}</b> v{APP_VERSION}<br>"
-            "开源的 ADB 截屏与设备运维工具，单文件免安装。<br>"
-            "License: MIT　|　平台: Windows / Linux / macOS<br>"
-            f"程序目录：{app_dir()}<br>"
-            f"配置文件：{self.main.cfg.path}")
-        info.setObjectName("Hint")
-        info.setWordWrap(True)
-        about.add(info)
+        # ---- adb 环境 ----
+        env_card = Card("ADB 运行环境")
+        env_row = QHBoxLayout()
+        self.env_label = QLabel()
+        self.env_label.setObjectName("Hint")
+        self.env_label.setWordWrap(True)
+        env_row.addWidget(self.env_label, 1)
+        path_btn = QPushButton("加入用户 PATH")
+        path_btn.setObjectName("GhostButton")
+        path_btn.setToolTip("把内置 adb 目录追加到当前用户 PATH 环境变量（仅用户级，无需管理员）")
+        path_btn.clicked.connect(self.add_to_path)
+        env_row.addWidget(path_btn)
+        env_card.add_layout(env_row)
+        env_note = QLabel(
+            "本软件自带 adb（platform-tools），无需目标电脑预装即可使用。"
+            "「加入用户 PATH」是可选操作：让命令行里也能直接敲 adb 命令；"
+            "只修改当前用户的 PATH，不影响系统级变量与已有 adb。")
+        env_note.setObjectName("Hint")
+        env_note.setWordWrap(True)
+        env_card.add(env_note)
+        root.addWidget(env_card)
+        self.refresh_env_label()
+
+        # ---- 关于 ----
+        about = Card("关于本软件")
+        logo_row = QHBoxLayout()
+        icon = QLabel()
+        icon.setPixmap(self._logo_pixmap())
+        icon.setFixedSize(56, 56)
+        icon.setAlignment(Qt.AlignTop)
+        logo_row.addWidget(icon)
+
+        head = QLabel(
+            f"<b style='font-size:16px'>{APP_NAME}</b> "
+            f"<span style='color:#6B7280'>v{APP_VERSION}</span><br>"
+            f"<span style='color:#6B7280'>开源的 ADB 截屏与设备运维工具 · 单文件免安装</span>")
+        head.setWordWrap(True)
+        logo_row.addWidget(head, 1)
+        about.add_layout(logo_row)
+
+        body = QLabel(f"""
+<b>作者</b>：{APP_AUTHOR}　|　<b>联系邮箱</b>：{APP_EMAIL}<br>
+<b>开源仓库</b>：<a href="{APP_REPO}">{APP_REPO}</a><br>
+<b>开源协议</b>：MIT License（允许自由使用、修改、再分发，需保留版权声明）<br>
+<b>当前版本</b>：v{APP_VERSION}　—　后续迭代将在此递增版本号<br><br>
+<b>简要使用说明</b><br>
+1) 顶部输入设备 IP（前两段默认 192.168，可改）→ 点【连接】；<br>
+2) 连接成功后进入左侧【截屏】页点【立即截屏】，图片默认存到软件所在目录，
+文件名形如 20261201201346.png（精确到秒）；<br>
+3) 需要找设备时进入【局域网扫描】页，填网段前缀点【开始扫描】，
+结果表内点【连接】即可切换到该设备；<br>
+4) 其余页面可对已连接设备做应用安装、文件推送、设备信息查看、性能监控、
+按键控制与日志抓取；<br>
+5) 设备端需开启「开发者选项 → USB 调试」；网络连接还需开启「ADB 调试（网络）」。<br><br>
+<b>免责声明</b><br>
+本软件按「现状」提供，不含任何明示或默示担保。使用者须自行确保其操作符合所在组织的
+设备管理规范与相关法律法规。本软件作者不对因使用本软件造成的设备损坏、数据丢失、
+业务中断或任何间接损失承担责任。内置 adb 来自 Android SDK Platform-Tools（Apache-2.0），
+其版权归 Google 所有。<br><br>
+<b>运行路径</b><br>
+程序目录：{app_dir()}<br>
+配置文件：{self.main.cfg.path}<br>
+内置 adb：{AdbClient.bundled_dir()}
+""")
+        body.setObjectName("Hint")
+        body.setWordWrap(True)
+        body.setOpenExternalLinks(True)
+        body.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        about.add(body)
         root.addWidget(about)
         root.addStretch(1)
+
+    def _logo_pixmap(self):
+        """加载内置图标；打包后从 exe 同级 assets 取，源码运行取项目 assets。"""
+        for cand in (app_dir() / "assets" / "app-logo.png",
+                     Path(__file__).resolve().parent.parent / "assets" / "app-logo.png"):
+            if cand.exists():
+                pm = QPixmap(str(cand))
+                if not pm.isNull():
+                    return pm.scaled(56, 56, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        return QPixmap()
+
+    def refresh_env_label(self):
+        bundled = AdbClient.bundled_dir() / "adb.exe"
+        if bundled.exists():
+            state = "内置 adb 已就绪"
+        else:
+            state = "内置 adb 未物化（首次运行后自动生成）"
+        sys_adb = "系统 PATH 中已存在 adb" if AdbClient.path_has_adb() else "系统 PATH 中无 adb"
+        self.env_label.setText(f"{state}；{sys_adb}。本软件使用内置 adb，不受系统环境影响。")
+
+    def add_to_path(self):
+        ok, msg = AdbClient.install_to_path()
+        self.main.banner.show_msg(msg, "ok" if ok else "err", 9000)
+        self.refresh_env_label()
 
     def pick_dir(self):
         d = QFileDialog.getExistingDirectory(self, "选择默认截图目录", self.save_dir_edit.text())
@@ -2099,7 +2890,8 @@ class MainWindow(QMainWindow):
         ("性能监控", "05"),
         ("远程控制", "06"),
         ("日志与终端", "07"),
-        ("设置", "08"),
+        ("局域网扫描", "08"),
+        ("设置与关于", "09"),
     ]
 
     def __init__(self):
@@ -2202,10 +2994,18 @@ class MainWindow(QMainWindow):
 
         self.btn_scan = QPushButton("扫描局域网")
         self.btn_scan.setObjectName("GhostButton")
-        self.btn_scan.setToolTip("扫描当前网段 5555 端口，自动找出可连接的设备")
-        self.btn_scan.clicked.connect(self.scan_lan)
+        self.btn_scan.setToolTip("转到「局域网扫描」模块，扫描网段并直接连接设备")
+        self.btn_scan.clicked.connect(self.goto_scan)
         lay.addWidget(self.btn_scan)
         return bar
+
+    def goto_scan(self):
+        """跳转到局域网扫描页，并把当前 IP 前缀带入。"""
+        for i, (name, _) in enumerate(self.NAV):
+            if name == "局域网扫描":
+                self.pages[i].prefix_edit.setText(self._current_prefix())
+                self.nav.setCurrentRow(i)
+                return
 
     # ---------- 主体 ----------
     def _build_body(self):
@@ -2231,15 +3031,18 @@ class MainWindow(QMainWindow):
         self.nav.currentRowChanged.connect(self._switch_page)
         sl.addWidget(self.nav)
         sl.addStretch(1)
-        ver = QLabel("MIT License · 开源")
+        ver = QLabel(f"{APP_AUTHOR}\nv{APP_VERSION} · MIT 开源")
         ver.setObjectName("SideFoot")
+        ver.setAlignment(Qt.AlignCenter)
+        ver.setWordWrap(True)
         sl.addWidget(ver)
         lay.addWidget(side)
 
         self.stack = QStackedWidget()
         self.pages = [
             ScreenshotPage(self), AppPage(self), FilePage(self), InfoPage(self),
-            PerfPage(self), ControlPage(self), LogPage(self), SettingsPage(self),
+            PerfPage(self), ControlPage(self), LogPage(self), ScanPage(self),
+            SettingsPage(self),
         ]
         for p in self.pages:
             self.stack.addWidget(p)
@@ -2432,61 +3235,17 @@ class MainWindow(QMainWindow):
                                            self.banner.show_msg(f"配对异常：{e}", "err", 8000)))
         QThreadPool.globalInstance().start(w)
 
-    def scan_lan(self):
-        """并发扫描当前网段 5555 端口，自动找出可连接的设备。"""
+    def _current_prefix(self):
+        """当前连接条 IP 的前三段（用于扫描页默认值）。"""
         ip = self.ip_input.value()
-        if not self.ip_input.is_valid():
-            QMessageBox.warning(self, "IP 不合法", "请先输入本机所在网段，例如 192.168.1.100")
-            return
-        prefix = ".".join(ip.split(".")[:3])
-        self.set_busy(True, "扫描中…")
-        self.banner.show_msg(f"正在扫描 {prefix}.0/24 的 5555 端口…", "busy", 0)
+        if self.ip_input.is_valid():
+            return ".".join(ip.split(".")[:3])
+        return ".".join(DEFAULT_IP_PREFIX)
 
-        def job():
-            from concurrent.futures import ThreadPoolExecutor
-            hosts = [f"{prefix}.{i}" for i in range(1, 255)]
-
-            def probe(host):
-                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                s.settimeout(0.4)
-                try:
-                    s.connect((host, 5555))
-                    return host
-                except Exception:
-                    return None
-                finally:
-                    s.close()
-
-            with ThreadPoolExecutor(max_workers=64) as pool:
-                hits = [h for h in pool.map(probe, hosts) if h]
-            ok_list = []
-            for h in hits:
-                ok, msg, target = self.adb.connect(h, 5555)
-                if ok:
-                    ok_list.append(target)
-            return hits, ok_list
-
-        def done(res):
-            hits, ok_list = res
-            self.set_busy(False)
-            if ok_list:
-                self.banner.show_msg(
-                    f"扫描完成：发现 {len(hits)} 个开放端口，连接成功 {len(ok_list)} 个："
-                    f"{', '.join(ok_list)}", "ok", 12000)
-                self.refresh_devices()
-            elif hits:
-                self.banner.show_msg(
-                    f"扫描到 {len(hits)} 个开放 5555 端口的设备，但连接失败：{', '.join(hits)}",
-                    "err", 12000)
-            else:
-                self.banner.show_msg(f"扫描 {prefix}.0/24 未发现开放的 5555 端口", "err", 8000)
-
-        w = Worker(job)
-        _keep(self, w)
-        w.signals.done.connect(done)
-        w.signals.fail.connect(lambda e: (self.set_busy(False),
-                                           self.banner.show_msg(f"扫描失败：{e}", "err", 6000)))
-        QThreadPool.globalInstance().start(w)
+    def scan_lan(self):
+        """兼容入口：跳转到局域网扫描模块并立即开始扫描。"""
+        self.goto_scan()
+        self.pages[7].start_scan()
 
     # ---------- 历史 ----------
     def add_history(self, path):
@@ -2734,7 +3493,7 @@ def main():
         time.sleep(0.4)
         app.processEvents()
         titles = ["主界面", "应用管理", "文件传输", "设备信息",
-                  "性能监控", "远程控制", "日志与终端", "设置"]
+                  "性能监控", "远程控制", "日志与终端", "局域网扫描", "设置与关于"]
         for i in range(len(win.pages)):
             win.nav.setCurrentRow(i)
             app.processEvents()

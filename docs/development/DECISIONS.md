@@ -158,3 +158,122 @@
 输出 adb 路径、版本、连接结果与截图 PNG 校验结果，退出码 0/1。
 用于验证「单文件 exe + 内置 adb」在任意目录下的可用性。
 
+---
+
+## 以下为 2026-12-02 用户新增 7 项需求后的补充决策（v1.1）
+
+## D-017　Root 检测结论：三态输出 + 强制附带依据
+
+**日期**：2026-12-02　**状态**：已采纳
+
+**理由**：用户要求"增加是否已 root 检测结论"。二态（是/否）容易误判，故定为三态：
+`已 root` / `疑似 root` / `未 root`，且**每条结论必须附判定依据**，依据来自四路交叉验证：
+
+| 证据源 | 采集方式 | 备注 |
+|---|---|---|
+| su 二进制 | 13 个常见路径逐个 `ls` | 设备端可能没有 `which`，故逐路径探测 |
+| root 管理器包 | `pm list packages <pkg>` | Magisk / SuperSU / 各类 su 管理器 |
+| 系统属性 | `ro.build.tags` / `ro.debuggable` / `ro.build.type` | test-keys、userdebug、eng |
+| 实际权限 | `id` 的 uid | uid=0 是最强证据 |
+
+**取巧点**：检测失败（如 `pm list features` 因设备掉线无输出）时**不能反推"设备无该特性"**，
+否则会把"连不上"误判成"没 telephony"。因此特征缺失一律走保守回退（返回"未知"或按弱信号推断）。
+
+## D-018　硬件类型推断：多信号优先级 + 保守回退
+
+**日期**：2026-12-02　**状态**：已采纳
+
+**理由**：用户要求"根据配置推荐硬件类型，比如手机、平板、电视、机顶盒"。判定按信号强度排序：
+
+1. `ro.build.characteristics` 含 `television` → 电视
+2. 芯片平台命中 TV Box 常见 SoC 清单（amlogic / meson / hi3798 / mstar / allwinner…）→ 机顶盒
+3. `ro.product.category` 官方类别（tablet / television…）
+4. 型号/品牌字样命中盒子特征词（mibox / h96 / tx3 / iptv…）
+5. 具备 telephony 能力 → 手机
+6. 触摸屏 + 大屏（≥600dp 等效）→ 平板
+7. 以上都不成立 → **未知（不下结论）**
+
+**关键约束**：第 2 条优先于 characteristics 里的 "tablet"，因为盒子厂商常误填 tablet；
+反之芯片平台判定优先于 telephony 特征，因为部分盒子带 4G 模块。
+
+## D-019　存储口径：统一取 `/data` 分区，兼容多种 df 列序
+
+**日期**：2026-12-02　**状态**：已采纳
+
+**理由**：Android 6+ 的 `df` 输出列为 `Filesystem 1K-blocks Used Available Use% Mounted on`，
+老版本为 `Filesystem 1K-blocks Used Available Capacity Mounted on`，
+列数与列名都不同。解析策略：**用"从右往左取最后 3 个数字"定位总量/已用/可用**，
+不依赖列名、不依赖 `-h`（部分设备不支持）。口径统一为 **/data 分区**（用户数据分区）。
+
+## D-020　局域网扫描升级为独立导航模块
+
+**日期**：2026-12-02　**状态**：已采纳
+
+**理由**：用户要求"局域网扫描在左侧导航栏设为单独模块，扫描结果增加后续使用入口"。
+实现：新增第 8 页 `ScanPage`（第 9 页为设置与关于），结果表格列为
+`IP / 型号 / 硬件类型 / Android 版本 / 状态 / 操作`；每行【连接】按钮执行 `adb connect`，
+成功后**自动回填顶部连接条并把当前设备切到该机**，后续截屏/应用/性能等模块立即可用。
+
+**实现要点**：扫描线程里探测每台设备的型号与硬件类型时，用新增的
+`AdbClient.shell_on(serial, cmd)`，**不改 `self.serial`**，避免并发探测污染当前设备上下文。
+
+## D-021　adb 环境自举：内置物化 + 可选写入用户级 PATH
+
+**日期**：2026-12-02　**状态**：已采纳
+
+**理由**：用户要求"集成 adb，即使电脑之前没有 adb 也可使用，并考虑是否需要自动加入环境变量，
+保证拷到任何电脑都能用"。三层保障：
+
+1. **内置 adb 物化**（D-012 已定）：首次运行复制到 `%LOCALAPPDATA%\ADBScreenTool\platform-tools\`，
+   不依赖目标机装过 adb，也不要求 exe 目录可写；
+2. **探测优先级**：config.json 指定 → exe 同级 `platform-tools/adb.exe` → exe 同级 `adb.exe`
+   → 内置物化目录 → 系统 PATH；
+3. **PATH 写入**：**不静默修改**。设置页提供【加入用户 PATH】按钮，用户点击后才写
+   `HKCU\Environment\PATH`（**仅用户级，不需管理员，不污染系统变量，仅追加不删除**），
+   并用 `SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE)` 通知资源管理器刷新。
+
+**理由（为何不自动改）**：静默修改用户环境变量属于"用户没要求的系统级副作用"，
+且多版本共存时容易与既有 adb 冲突。改为显式按钮 + 文案说明，把决定权交还用户。
+
+## D-022　打包瘦身：从 39MB 压到 27MB —— 改用 spec 文件过滤二进制
+
+**日期**：2026-12-02　**状态**：已采纳
+
+**理由**：用户要求"审查代码，分析最优策略，尽量减少软件包体积"。
+
+**关键约束**：PyInstaller 命令行只有 `--exclude-module`（Python 模块级），
+**没有 `--exclude-binary`**。要剔除二进制必须写 `.spec`，在 `Analysis` 之后过滤 `a.binaries`。
+
+**剔除清单与实测收益**：
+
+| 剔除项 | 收益 | 依据 |
+|---|---|---|
+| `opengl32sw.dll` | **7.31MB** | PE 导入表核对：`Qt6Gui.dll` 只硬导入 d3d11/d3d12，opengl32sw 是运行期动态加载的软件 OpenGL 兜底；本工具用 QPainter 绘制，不建 OpenGL 上下文 |
+| `Qt6Network.dll` + `QtNetwork.pyd` | 1.06MB | `Qt6Core/Gui/Widgets` 均不硬导入它；本工具不走 Qt 网络 |
+| `libcrypto-3-x64.dll` + `libssl-3-x64.dll` + `plugins/tls/*` | 2.74MB | 仅服务 TLS 插件，随网络栈一并剔除 |
+| `plugins/networkinformation/*` | 0.03MB | 依赖 Qt6Network |
+| `plugins/platforms/qdirect2d.dll` | 0.42MB | Windows 平台插件已足够 |
+| 冷门图片格式（tiff/ga/wbmp/icns/gif） | 0.26MB | 只处理 PNG/JPG/WEBP/ICO/SVG |
+| `shiboken6/MSVCP140.dll` | 0.17MB | PySide6 已自带一份 |
+| `plugins/generic/qtuiotouchplugin.dll` | 0.05MB | 本工具不做触摸注入 |
+| 额外排除 7 个未用 Qt 模块 | — | QtNetwork / QtOpenGL / QtPrintSupport / QtSvgWidgets / QtXml / QtConcurrent 等 |
+
+合计约 **12MB**，成品 39.07MB → **27.0MB（-31%）**。
+
+**验证**：`--check` 空目录便携性自检通过（退出码 0）+ GUI 启动存活测试通过。
+
+**未采用**：UPX 压缩（可再省 ~30%，但触发杀软误报率高，发布分发场景风险大于收益）。
+
+## D-023　品牌图标与关于页：大尺寸内嵌作者署名
+
+**日期**：2026-12-02　**状态**：已采纳
+
+**理由**：用户要求"设计专用图标，标示作者信息：涛声依旧，联系邮箱 st800820@gmail.com，
+在适当位置加上简要使用说明、开源说明和免责声明，体现版本，以后迭代要加上版本号"。
+
+- 图标主视觉 = **屏幕 + 涛声波纹**（呼应品牌名），由 `assets/make_icon.py` 用 Pillow 程序化生成，
+  大尺寸（≥128px）内嵌"涛声依旧"署名，小尺寸只保留图形以保证 16px 可辨识；
+- 版本号统一走常量 `APP_VERSION = "1.1.0"`，标题栏、侧栏页脚、关于页三处同源，后续迭代只改一处；
+- 关于页集中承载：作者、邮箱、仓库地址、MIT 协议、版本号、使用步骤、免责声明、目录说明。
+
+
