@@ -50,7 +50,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "ADB Screen Tool"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 APP_AUTHOR = "涛声依旧"
 APP_EMAIL = "st800820@gmail.com"
 APP_REPO = "https://github.com/st800820/adb-screen-tool"
@@ -58,6 +58,8 @@ DEFAULT_IP_PREFIX = ("192", "168")
 REMOTE_TMP = "/sdcard/_adbtool_tmp.png"
 # screenrecord 单段时长上限（旧版 Android 硬限制 180 秒，超过则自动分段）
 REC_SEG_MAX = 180
+# 新版 Android（支持 --time-limit 0）实测可单段录到 1800 秒，取此值作为安全上限
+REC_SEG_MAX_UNLIMITED = 1800
 
 # ---------------------------------------------------------------- 路径与配置
 
@@ -131,6 +133,7 @@ class Config:
         "rec_duration": 60,        # 秒，0 = 手动停止
         "rec_delay": 0,            # 延迟启动秒数
         "rec_daily": "",           # 每日定时 HH:MM，空 = 不启用
+        "rec_merge": True,         # 录制结束后自动合并多个分段
         "rec_start": "",           # 指定开始日期时间（ISO 格式），空 = 不启用
         "rec_end": "",             # 指定结束日期时间（ISO 格式），空 = 不启用
     }
@@ -368,19 +371,66 @@ class AdbClient:
         )
 
     def screenrecord_caps(self, serial="") -> dict:
-        """探测设备端 screenrecord 的能力：是否支持不限时、是否支持 webm 输出。"""
+        """探测设备端 screenrecord 的能力。
+
+        返回字段
+        --------
+        unlimited : 是否支持 --time-limit 0（不限时长）
+        max_sec   : 单段时长上限（秒）。新版 Android 上限远大于 180，
+                    旧系统（如 Android 4.4）硬限 180。
+        hard_cap  : 是否为旧系统的硬上限（旧系统超限会直接报错退出）
+        webm      : 是否支持 --output-format webm
+        raw       : --help 原始输出
+
+        识别依据（实测 Android 14 与 Android 4.4 两台真机）：
+        - 旧版文案 "Default / maximum is 180."   → 硬上限 180
+        - 新版文案 "Default 180. Set to 0 to remove the time limit."
+          → 支持不限时，且单段上限远大于 180（实测 1800 可用）
+        """
         help_text = ""
         for cmd in ("screenrecord --help", "screenrecord -h"):
-            help_text = self.shell_on(serial, cmd, timeout=15) or ""
-            if "usage" in help_text.lower() or "time-limit" in help_text:
+            # 注意：设备端 `screenrecord --help` 的输出**全在 stderr**，
+            # stdout 为空且返回码仍是 0 —— 必须把两个流合并，
+            # 否则永远拿到空字符串，能力探测恒为「旧设备」。
+            out, err = self.shell_raw(cmd, serial=serial, timeout=15)
+            help_text = (out or "") + "\n" + (err or "")
+            if "usage" in help_text.lower() or "time-limit" in help_text.lower():
                 break
         low = help_text.lower()
+        # 帮助文案会换行：真机原文为 "Set to 0\nto remove the time limit."，
+        # 单词被拆到两行 → 必须先压掉换行再匹配，否则探测恒为 False
+        flat = " ".join(low.split())
+        unlimited = "remove the time limit" in flat
+        # 旧系统文案含 "maximum is"（新版只说 "Default"）
+        hard_cap = "maximum is" in flat
+        max_sec = REC_SEG_MAX
+        if unlimited:
+            # 新系统：单段时长可远超 180，用 1800 作为安全上限
+            max_sec = REC_SEG_MAX_UNLIMITED
         return {
-            "unlimited": "remove the time limit" in low,
-            "max_sec": REC_SEG_MAX,
+            "unlimited": unlimited,
+            "max_sec": max_sec,
+            "hard_cap": hard_cap,
             "webm": "--output-format" in low,
             "raw": help_text,
         }
+
+    @staticmethod
+    def parse_time_limit_error(text: str) -> int:
+        """从 screenrecord 的报错里解析真实的时间上限。
+
+        旧系统超限时输出形如
+            "Time limit 200s outside acceptable range [1,180]"
+        解析出 180 返回；解析不出返回 0。
+        """
+        import re
+        m = re.search(r"acceptable range\s*\[\s*\d+\s*,\s*(\d+)\s*\]", text or "")
+        if m:
+            try:
+                return int(m.group(1))
+            except ValueError:
+                return 0
+        return 0
 
     def stop_screenrecord(self, serial="") -> tuple:
         """向设备端 screenrecord 发送 SIGINT，使其正常收尾并写出可播放的文件。
@@ -1569,6 +1619,12 @@ class RecordPage(BasePage):
         durrow.addStretch(1)
         _lay.addLayout(durrow)
 
+        # 分段合并开关
+        self.merge_check = QCheckBox("录制结束后自动把多个分段合并为一个文件")
+        self.merge_check.setChecked(bool(self.main.cfg["rec_merge"]))
+        self.merge_check.setObjectName("FieldLabel")
+        _lay.addWidget(self.merge_check)
+
         self.btn_start = QPushButton("开始录制")
         self.btn_start.setObjectName("BigButton")
         self.btn_start.setMinimumHeight(52)
@@ -1613,8 +1669,14 @@ class RecordPage(BasePage):
         right.add(self.file_list)
 
         note = QLabel(
-            "说明：录制由设备端 screenrecord 完成，最长单段 180 秒；"
-            "设置超过 180 秒时会自动分段续录并按 _part01、_part02 命名。"
+            "说明：录制由设备端 screenrecord 完成。程序会先探测设备能力："
+            "新版 Android（Android 13 及以上）单段可录到 1800 秒且支持不限时长，"
+            "长录制一般不会产生分段；旧版 Android（如 4.4）单段硬限 180 秒，"
+            "超过则自动分段续录。\n"
+            "若本次录制产生了多个分段，默认会自动合并为一个完整文件"
+            "（无损重新封装，不重新编码，画质无损、体积不增），"
+            "合并成功后删除中间分段，只保留完整文件；"
+            "WebM 格式暂不支持自动合并，会保留全部分段。\n"
             "停止时向设备端进程发送中断信号，保证生成的 MP4 索引完整、可直接播放。"
             "WebM 输出依赖设备支持，不支持时自动回退为 MP4。\n"
             "Android 11+ 在息屏或锁屏状态下会拒绝录制，程序已自动在开始前唤醒屏幕并解除锁屏。"
@@ -1695,6 +1757,7 @@ class RecordPage(BasePage):
             self.main.cfg["rec_daily"] = self.daily_edit.time().toString("HH:mm:ss")
             self.main.cfg["rec_start"] = self.start_picker.dateTime().isoformat(timespec="seconds")
             self.main.cfg["rec_end"] = self.end_picker.dateTime().isoformat(timespec="seconds")
+            self.main.cfg["rec_merge"] = bool(self.merge_check.isChecked())
         except Exception:
             pass
 
@@ -1872,8 +1935,16 @@ class RecordPage(BasePage):
         self._timer.start(1000)
 
         def job():
-            return self._record_job(base, ext, size, bitrate, duration,
-                                    target_dir, caps)
+            files, errors = self._record_job(base, ext, size, bitrate, duration,
+                                            target_dir, caps)
+            # 分段合并在后台线程内完成，避免阻塞界面
+            if files and self.merge_check.isChecked():
+                files, note, merge_errors = self._merge_parts(files, base, ext)
+                if note:
+                    errors = list(errors) + [note]
+                if merge_errors:
+                    errors = list(errors) + merge_errors
+            return files, errors
 
         def done(result):
             files, errors = result
@@ -1890,10 +1961,20 @@ class RecordPage(BasePage):
 
         返回 (文件列表, 错误信息列表)。拉取失败时**保留设备端文件**，
         以免数据彻底丢失，并把失败原因回传给界面。
+
+        分段策略（按设备能力自适应，实测依据）：
+        - 新版 Android：--help 含 "Set to 0 to remove the time limit"，
+          单段上限远超 180 秒（实测 1800 可用）→ 长录制基本不产生分段。
+        - 旧版 Android（如 4.4）：--help 含 "Default / maximum is 180."，
+          单段硬限 180 秒 → 必须分段，并由 _merge_parts 合并成单文件。
+        - 万一探测文案与实际不符，运行时报 "outside acceptable range [1,N]"
+          时，从报错里解析出真实上限并降级重试。
         """
         adb = self.adb
         serial = self.main.serial
         unlimited = bool(caps.get("unlimited"))
+        # 单段上限：新系统取 1800，旧系统取 180
+        seg_max = int(caps.get("max_sec") or REC_SEG_MAX)
         files = []
         errors = []
         seg = 0
@@ -1901,13 +1982,14 @@ class RecordPage(BasePage):
         while True:
             seg += 1
             if remaining > 0:
-                limit = min(REC_SEG_MAX, remaining)
+                limit = min(seg_max, remaining)
             elif unlimited:
                 limit = 0
             else:
-                limit = REC_SEG_MAX
+                limit = seg_max
+            # 是否会产生多个分段 → 决定是否加 _partNN 后缀
             part = base
-            if duration == 0 or duration > REC_SEG_MAX:
+            if duration == 0 or duration > seg_max:
                 part = f"{base}_part{seg:02d}"
             remote = f"/sdcard/_adbtool_rec_{seg:02d}.{ext}"
             cmd = ["shell", "screenrecord"]
@@ -1944,6 +2026,53 @@ class RecordPage(BasePage):
             if out:
                 errors.append(out[:200])
 
+            # 运行时降级：设备实际上限低于探测值（如探测文案与实现不符），
+            # 报错里带真实上限，解析后按真实上限重试本段。
+            if out and "acceptable range" in out:
+                real_max = adb.parse_time_limit_error(out)
+                if real_max and real_max < seg_max:
+                    seg_max = real_max
+                    errors.append(
+                        f"设备实际单段上限为 {real_max} 秒，已自动适配并继续录制")
+                    if remaining > 0:
+                        limit = min(seg_max, remaining)
+                    elif unlimited:
+                        limit = 0
+                    else:
+                        limit = seg_max
+                    cmd = ["shell", "screenrecord"]
+                    if size:
+                        cmd += ["--size", size]
+                    cmd += ["--bit-rate", str(bitrate * 1000000)]
+                    if ext == "webm":
+                        cmd += ["--output-format", "webm"]
+                    cmd += ["--time-limit", str(limit)]
+                    cmd.append(remote)
+                    proc = adb.spawn(cmd, serial)
+                    self._proc = proc
+                    while proc.poll() is None:
+                        if self._stop_flag:
+                            try:
+                                adb.stop_screenrecord(serial)
+                            except Exception:
+                                pass
+                            try:
+                                proc.wait(timeout=20)
+                            except subprocess.TimeoutExpired:
+                                proc.kill()
+                            break
+                        time.sleep(0.35)
+                    self._proc = None
+                    out2 = ""
+                    try:
+                        if proc.stdout:
+                            out2 = proc.stdout.read().decode("utf-8", "replace")
+                    except Exception:
+                        pass
+                    out2 = (out2 or "").strip()
+                    if out2:
+                        errors.append(out2[:200])
+
             local = Path(target_dir) / f"{part}.{ext}"
             pulled = False
             pull_err = ""
@@ -1972,6 +2101,44 @@ class RecordPage(BasePage):
                 if remaining <= 0:
                     break
         return files, errors
+
+    def _merge_parts(self, files, base, ext):
+        """把一次录制产生的多个分段合并成一个文件。
+
+        仅 MP4 支持（WebM 是 EBML 容器，结构不同，不做处理）。
+        合并采用**无损重新封装**（remux）：不重新编码，画质无损、体积不增。
+
+        返回 (最终文件列表, 说明文字, 错误信息列表)。
+        """
+        if len(files) < 2:
+            return files, "", []
+        if ext != "mp4":
+            return files, "", [
+                f"本次录制产生 {len(files)} 个分段；WebM 暂不支持自动合并，已保留全部分段"]
+
+        try:
+            import mp4merge
+        except Exception as exc:
+            return files, "", [f"合并模块加载失败，已保留全部分段：{exc}"]
+
+        out_path = str(Path(files[0]).parent / f"{base}.mp4")
+        try:
+            ok, msg = mp4merge.merge_segments(files, out_path)
+        except Exception as exc:
+            return files, "", [f"合并失败，已保留全部分段：{exc}"]
+        if not ok:
+            return files, "", [f"合并失败，已保留全部分段：{msg}"]
+
+        # 合并成功后删除中间分段，只留完整文件
+        removed = 0
+        for f in files:
+            try:
+                os.remove(f)
+                removed += 1
+            except OSError:
+                pass
+        note = f"{msg}；已清理 {removed} 个分段文件"
+        return [out_path], note, []
 
     def _tick(self):
         elapsed = int(time.time() - self._start_ts)
@@ -2023,22 +2190,27 @@ class RecordPage(BasePage):
         val, unit = self._fmt_size(total)
         self.metric_size.set_value(val, unit)
         errors = [e for e in (errors or []) if e]
+        # 合并成功说明不是警告，单独提示
+        merge_notes = [e for e in errors if e.startswith("已合并")]
+        warns = [e for e in errors if not e.startswith("已合并")]
         if files:
             self.state_lbl.setText(
                 f"录制完成：{len(files)} 个文件，共 {val} {unit}，"
                 f"已保存到 {self._rec_dir()}")
             self.main.banner.show_msg(
                 f"录制完成，{len(files)} 个文件已保存到 {self._rec_dir()}", "ok", 8000)
-            if errors:
+            for note in merge_notes:
+                self.main.banner.show_msg(f"分段已合并：{note}", "ok", 9000)
+            if warns:
                 self.main.banner.show_msg(
-                    f"录制完成，但有 {len(errors)} 条警告：{errors[0][:120]}", "info", 9000)
+                    f"录制完成，但有 {len(warns)} 条警告：{warns[0][:120]}", "info", 9000)
         else:
-            reason = errors[0] if errors else ""
-            if "INVALID_LAYER_STACK" in " ".join(errors):
+            reason = warns[0] if warns else ""
+            if "INVALID_LAYER_STACK" in " ".join(warns):
                 reason = (reason + "（屏幕显示层不可用，请确认设备已解锁且屏幕点亮）").strip()
             self.state_lbl.setText(
                 f"录制结束（未生成文件）{'：' + reason if reason else ''}")
-            detail = "；".join(errors[:3])
+            detail = "；".join(warns[:3])
             self.main.banner.show_msg(
                 f"录制结束，未生成文件。{detail}" if detail else "录制结束，未生成文件",
                 "err", 10000)
@@ -4913,7 +5085,9 @@ def _check_record(adb, serial, say):
     adb.wake_screen(serial)
     time.sleep(0.8)
     caps = adb.screenrecord_caps(serial)
-    say(f"    能力探测：不限时={caps.get('unlimited')} webm={caps.get('webm')}")
+    say(f"    能力探测：不限时={caps.get('unlimited')} "
+        f"单段上限={caps.get('max_sec')}秒 硬上限={caps.get('hard_cap')} "
+        f"webm={caps.get('webm')}")
     cmd = ["shell", "screenrecord", "--bit-rate", "4000000",
            "--time-limit", "6", remote]
     proc = adb.spawn(cmd, serial)
@@ -5068,12 +5242,68 @@ def cli_check(argv):
     return 0 if ok_all else 1
 
 
+def cli_merge_test(argv) -> int:
+    """命令行自检：验证打包产物内置的 MP4 合并模块可用。
+
+    用法： ADB_Screen_Tool.exe --merge-test <分段目录>
+    在该目录下找 _partNN 命名的 MP4，合并成一个并校验容器结构。
+    """
+    idx = argv.index("--merge-test")
+    src_dir = Path(argv[idx + 1]) if len(argv) > idx + 1 else app_dir() / "output"
+    print("=" * 60)
+    print("ADB Screen Tool 合并模块自检")
+    print("=" * 60)
+    print(f"[1] 分段目录 : {src_dir}")
+    try:
+        import mp4merge
+    except Exception as exc:
+        print(f"[2] 导入 mp4merge 失败：{exc}")
+        print("自检结论：失败")
+        return 1
+    print("[2] 导入 mp4merge 成功")
+
+    segs = sorted(str(p) for p in src_dir.glob("*_part*.mp4"))
+    if len(segs) < 2:
+        print(f"[3] 目录下不足 2 个分段（找到 {len(segs)} 个）")
+        print("自检结论：失败")
+        return 1
+    print(f"[3] 待合并分段 {len(segs)} 个")
+    total = 0.0
+    for s in segs:
+        d = mp4merge.probe_duration(s)
+        total += d
+        print(f"    {Path(s).name}  {Path(s).stat().st_size} 字节  {d:.3f}s")
+
+    out = src_dir / "_mergetest_merged.mp4"
+    ok, msg = mp4merge.merge_segments(segs, out)
+    print(f"[4] 合并：{'成功' if ok else '失败'} - {msg}")
+    if not ok or not out.exists():
+        print("自检结论：失败")
+        return 1
+    dst = mp4merge.probe_duration(out)
+    blob = out.read_bytes()
+    good = b"ftyp" in blob[:64] and b"moov" in blob[-262144:]
+    print(f"[5] 合并后时长 {dst:.3f}s（源合计 {total:.3f}s，差 {abs(total - dst):.3f}s）")
+    print(f"[6] 容器结构 ftyp/moov：{'完整' if good else '缺失'}")
+    try:
+        out.unlink()
+    except OSError:
+        pass
+    good = good and abs(total - dst) < 0.5
+    print("-" * 60)
+    print(f"自检结论：{'全部通过' if good else '存在失败项'}")
+    return 0 if good else 1
+
+
 def main():
     render_dir = None
     if "--render" in sys.argv:
         idx = sys.argv.index("--render")
         render_dir = sys.argv[idx + 1] if len(sys.argv) > idx + 1 else str(app_dir() / "output" / "ui")
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+    if "--merge-test" in sys.argv:
+        return cli_merge_test(sys.argv)
 
     if "--check" in sys.argv:
         return cli_check(sys.argv)

@@ -62,8 +62,11 @@ DROP_BINARIES = (
     # 不创建 OpenGL 上下文，剔除可省 7.3MB
     "opengl32sw.dll",
     # Qt 网络栈 + OpenSSL + TLS 插件：本工具未使用
+    # 注意：OpenSSL 文件名随 PySide6 版本变化（libcrypto-3-x64.dll → libcrypto-3.dll），
+    # 两种命名都要匹配，否则会漏剔 7MB
     "Qt6Network.dll", "QtNetwork.pyd",
-    "libcrypto-3-x64.dll", "libssl-3-x64.dll",
+    "libcrypto-3-x64.dll", "libcrypto-3.dll",
+    "libssl-3-x64.dll", "libssl-3.dll",
     "plugins/tls/", "plugins/networkinformation/",
     # 备用的 Direct2D 平台插件（Windows 平台插件已足够）
     "plugins/platforms/qdirect2d.dll",
@@ -74,7 +77,10 @@ DROP_BINARIES = (
     # 触摸屏插件（本工具只做 USB/网络 adb，不做触摸注入）
     "plugins/generic/qtuiotouchplugin.dll",
     # 重复的 VC 运行库：PySide6 已自带一份
-    "shiboken6/MSVCP140.dll",
+    "shiboken6/MSVCP140.dll", "shiboken6/msvcp140.dll",
+    # Qt 翻译文件（.qm，约 60 个语言包）：本工具只出中文界面，
+    # 只保留 zh_CN 与 en，其余全部剔除（约省 6MB 原始体积）
+    # 注意：这是目录级匹配，需放在 build_spec 的过滤逻辑里按路径判断
 )
 
 
@@ -109,15 +115,21 @@ def _keep(entry):
         r = rule.lower()
         if low.endswith(r) or ("/" + r) in low or low == r:
             return False
+    # Qt 翻译文件：只保留简体中文与英文，其余语言包剔除
+    if "/translations/" in ("/" + low):
+        base = low.rsplit("/", 1)[-1]
+        if base.endswith(".qm") and not ("zh_cn" in base or base.startswith("qtbase_en")
+                                         or base.startswith("qt_en")):
+            return False
     return True
 
 
 a = Analysis(
     [os.path.join(ROOT, "src", "adbtool.py")],
-    pathex=[],
+    pathex=[os.path.join(ROOT, 'src')],
     binaries={binaries!r},
     datas=[(str(LOGO), "assets")],
-    hiddenimports=[],
+    hiddenimports=["mp4merge"],
     hookspath=[],
     hooksconfig={{}},
     runtime_hooks=[],
@@ -129,13 +141,18 @@ _bin = [e for e in a.binaries if _keep(e)]
 _dropped = len(a.binaries) - len(_bin)
 print(f"[i] 二进制剔除：{{_dropped}} 个（保留 {{len(_bin)}} 个）")
 
+# 翻译语言包在 datas 里，同样要过滤（只留 zh_CN / en）
+_data = [e for e in a.datas if _keep(e)]
+_ddropped = len(a.datas) - len(_data)
+print(f"[i] 数据剔除：{{_ddropped}} 个（保留 {{len(_data)}} 个）")
+
 pyz = PYZ(a.pure)
 
 exe = EXE(
     pyz,
     a.scripts,
     _bin,
-    a.datas,
+    _data,
     [],
     name="ADB_Screen_Tool",
     debug=False,

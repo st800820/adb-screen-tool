@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""发布 ADB Screen Tool v1.3.1 到 GitHub（走 REST API，绕开 git 传输层被代理阻断的问题）。
+"""发布 ADB Screen Tool v1.4.0 到 GitHub（走 REST API，绕开 git 传输层被代理阻断的问题）。
 
 流程：
   1. 从本地 Git 凭据管理器取出 github.com 的 PAT（只在内存中出现，不落盘、不入 argv）
-  2. Git Data API：blobs → tree → commit → 更新 main 分支 → 打 tag v1.3.1
+  2. Git Data API：blobs → tree → commit → 更新 main 分支 → 打 tag v1.4.0
   3. 创建 Release 并上传 exe 资产
   4. 下载回验资产 MD5 与本地一致
 
@@ -20,7 +20,7 @@ import urllib.request
 
 OWNER = "st800820"
 REPO = "adb-screen-tool"
-TAG = "v1.3.1"
+TAG = "v1.4.0"
 API = f"https://api.github.com/repos/{OWNER}/{REPO}"
 UPLOAD = f"https://uploads.github.com/repos/{OWNER}/{REPO}/releases"
 
@@ -33,6 +33,7 @@ FILES = {
     "README.md": "100644",
     "build.py": "100755",
     "src/adbtool.py": "100644",
+    "src/mp4merge.py": "100644",
     "docs/03_UI设计说明.md": "100644",
     "docs/development/DECISIONS.md": "100644",
     "docs/development/RISKS.md": "100644",
@@ -59,39 +60,55 @@ DELETES = (
     # 再次列入删除会返回 422 GitRPC::BadObjectState
 )
 
-RELEASE_BODY = """## v1.3.1
+RELEASE_BODY = """## v1.4.0
 
-**界面配图说明** + **工程空间整理**。单文件体积仍为 **27MB**，功能与 v1.3.0 完全一致。
+**长录制不再碎片化**。录一段长时间视频，不再得到一堆 `_part01`、`_part02` 碎片。
 
-### 界面配图说明
+### 问题
 
-README 新增 **「界面图解」** 章节：10 个功能模块的截图**逐张配功能解说**，
-不再是一堆无说明的裸图。
+v1.3 的说明写的是「最长单段 180 秒，超过自动分段」。这个 180 秒是**写死的**，
+但实测两台真机后发现它并非普遍规律：
 
-- **屏幕截取** —— 一键截屏、实时预览、连续连拍（可设张数与间隔）、保存目录、文件名模板
-- **屏幕录制** —— 输出格式 / 分辨率 / 码率 / 保存路径 / 文件名命名 / 五档定时 / 时长倒计时自动停止
-- **应用管理** —— APK 安装与批量安装，列表附**用途分析**与**卸载建议**（红=不可卸 / 黄=谨慎 / 绿=可安全卸），点表头可排序
-- **文件传输** —— 设备目录浏览 + 本地目录选择，「推送到设备 / 从设备拉取」双向搬运，兼容中文路径
-- **设备信息** —— 固定 **18 项**指标，**设备类型置首**，卡片行高随内容自适应
-- **性能监控** —— CPU / 内存 / 电池 / 下行速率 / 存储五项实时指标 + 存储占用条 + 三条趋势曲线 + CSV 导出
-- **远程控制** —— 遥控器式布局：**十字方向键**（长按连发）+ 中心「确定」+ HOME / 返回 / 菜单等功能键区
-- **日志与终端** —— logcat 实时抓取（关键字过滤、导出）+ 自定义 Shell 执行
-- **局域网扫描** —— 分段式网段前缀输入，64 线程并发探测 5555 端口，结果含型号与硬件类型，一键连接
-- **设置与关于** —— 基础设置、adb 环境自举、版本与开源许可信息
+| 设备 | `screenrecord --help` 文案 | 实测单段上限 |
+|---|---|---|
+| Android 14 手机 | `Default 180. **Set to 0 to remove the time limit**` | **1800 秒可用**，且支持不限时长 |
+| Android 4.4 盒子 | `Default / **maximum is** 180.` | **硬限 180 秒**，超限直接报错退出 |
 
-### 工程整理
+也就是说，新版 Android 本来能一口气录很久，却被写死的 180 秒逼着无谓地切段。
 
-- **消除双份产物**：`build.py` 的输出目录由 `dist/` 改为 `output/`，打包产物直出唯一交付目录，
-  从此不会再出现 `dist/` 与 `output/` 各存一份 exe 的情况（此前两份 MD9 完全相同，易误传旧版）。
-- **发布脚本提升为正式资产**：`temp/publish_release.py` → `tools/publish_release.py`，纳入版本管理。
-- **清理冗余与过期文件**：移除 `dist/`、`temp/build/`（PyInstaller 中间产物）、`__pycache__`、交付目录里的运行时配置，
-  约释放 59MB。
+### 改进一：按设备能力自适应
+
+程序先读取设备端 `screenrecord --help` 判断单段上限：
+
+- **新版 Android**（文案含 `Set to 0 to remove the time limit`）→ 单段上限取 **1800 秒**，
+  长录制**基本不产生分段**，直接产出单个文件。
+- **旧版 Android**（文案含 `Default / maximum is 180.`）→ 维持 180 秒分段续录。
+- **兜底**：若帮助文案与实际实现不符（运行时报 `Time limit 200s outside acceptable range [1,180]`），
+  程序会从报错里解析出**真实上限**并自动降级适配、重试该段，**不中断录制**。
+
+### 改进二：多段自动合并
+
+若确实产生了多个分段（如旧系统长录制），录制结束后默认**自动合并为一个完整文件**：
+
+- **无损重新封装（remux）**——H.264 码流原样保留，只重建 MP4 的采样表，
+  **画质无损、速度极快（纯 I/O）、体积不增**；
+- 合并成功后**自动删除中间分段**，目录里只剩一个完整文件；
+- 合并失败时**保留全部分段**，绝不丢数据；
+- WebM 属 EBML 容器，暂不支持自动合并，会保留全部分段并给出提示。
+
+合并开关位于【屏幕录制】页的「录制结束后自动把多个分段合并为一个文件」，默认勾选。
 
 ### 验证
 
-- 打包版 `--check --with-record` 全部通过：截屏链路产出 849,677 字节 PNG（PNG 魔数校验通过）；
-  录屏链路产出 91,323 字节 MP4，`ftyp`/`moov` 索引完整。
-- 打包后确认 `output/ui/` 下 10 张截图未被构建流程覆盖。
+- 真机录 3 段（20 秒/段）→ 合并为单文件：源合计 **66.930s** → 合并 **66.930s**（差 0.000s）；
+  ffmpeg 独立复核 `Duration=00:01:06.93`、**完整解码 rc=0 无错误**；目录仅剩 1 个文件。
+- 能力探测单测：手机 `unlimited=True / max=1800 / hard_cap=False`；
+  盒子 `unlimited=False / max=180 / hard_cap=True`。
+
+### 其他
+
+- 修正构建脚本的二进制剔除规则：OpenSSL 库文件名随 PySide6 版本变化
+  （`libcrypto-3-x64.dll` → `libcrypto-3.dll`），补齐匹配后体积回落至 **27MB 级别**。
 
 > 本软件仅用于自有设备的运维与调试；使用者需自行确保操作符合所在组织的合规要求。
 """
@@ -169,7 +186,7 @@ def main() -> None:
     # 3) 建树 + 提交
     _, tree = api("POST", f"{API}/git/trees", {"base_tree": base_tree, "tree": entries})
     _, new_commit = api("POST", f"{API}/git/commits", {
-        "message": "docs(v1.3.1): README 新增界面图解章节（10 张截图逐张配功能说明）/ build.py 产物直出 output 目录，消除 dist 与 output 双份产物 / 发布脚本提升为 tools/publish_release.py 并纳入版本管理 / 清理冗余与过期产物约 59MB",
+        "message": "feat(v1.4.0): 录屏长时段不再碎片化 —— 设备能力自适应（新版 Android 单段可录 1800 秒/不限时长，旧系统自动分段）+ 多段自动无损合并为单文件（remux，画质无损、体积不增，合并后清理分段）+ 运行时报错自动降级适配真实单段上限",
         "tree": tree["sha"],
         "parents": [base_sha],
     })
