@@ -32,6 +32,7 @@ WORK = ROOT / "temp" / "build"
 SPEC_DIR = ROOT / "temp"
 SPEC = SPEC_DIR / "ADB_Screen_Tool.spec"
 ICON = ROOT / "assets" / "app.ico"
+LOGO = ROOT / "assets" / "app-logo.png"
 
 REQUIRED = ("adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll")
 
@@ -89,6 +90,7 @@ import os
 
 ROOT = {str(ROOT)!r}
 TOOLS = {str(TOOLS)!r}
+LOGO = {str(LOGO)!r}
 
 EXCLUDES = {EXCLUDES!r}
 DROP_BINARIES = (
@@ -111,7 +113,7 @@ a = Analysis(
     [os.path.join(ROOT, "src", "adbtool.py")],
     pathex=[],
     binaries={binaries!r},
-    datas=[],
+    datas=[(str(LOGO), "assets")],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={{}},
