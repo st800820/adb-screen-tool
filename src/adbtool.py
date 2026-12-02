@@ -6,12 +6,12 @@ ADB Screen Tool —— 开源的 ADB 截屏与设备运维工具（免安装单�
 功能：
     · 分段式 IP 输入（Windows 网络设置风格，前两段默认 192.168）→ 一键 adb 连接
     · 屏幕截取：点击即截、预览、目录可改、文件名 yyyyMMddHHmmss.png（秒级）
-    · 屏幕录制：输出格式 / 保存路径 / 文件命名 / 定时启动 / 时长倒计时自动停止
-    · 应用管理：APK 安装、批量安装、指定目录推送安装、启动/卸载/提取、用途与卸载建议
+    · 屏幕录制：输出格式 / 保存路径 / 文件命名 / 定时起止（可指定日期时间）/ 时长倒计时自动停止
+    · 应用管理：APK 安装、批量安装、指定目录推送安装、启动/卸载/提取、用途与卸载建议（表头可排序）
     · 文件传输：本地 ↔ 设备双向推送拉取、设备目录浏览
-    · 设备信息：类型/型号/版本/分辨率/CPU/内存/存储/电池/网络/Root（固定 18 项）
+    · 设备信息：类型/型号/版本/分辨率/CPU/内存/存储/电池/网络/Root（固定 18 项，行高自适应）
     · 性能监控：CPU/内存/电池/网络速率实时曲线 + CSV 导出
-    · 远程控制：按键、文本输入、点击/滑动/长按、息屏唤醒
+    · 远程控制：遥控器式十字方向键 + 功能键、文本输入、点击/滑动/长按、息屏唤醒
     · 日志与终端：logcat 实时抓取过滤 + 自定义 shell
     · 局域网扫描：分段式网段前缀 + 64 线程并发探测 5555 端口，扫描结果可直接连接
 
@@ -29,13 +29,15 @@ import platform
 import subprocess
 import zipfile
 import datetime
+import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import (
-    Qt, QTimer, QRunnable, QObject, Signal, QThreadPool, QSize, QRectF, QPointF,
+    Qt, QTimer, QRunnable, QObject, Signal, QThreadPool, QSize, QRectF, QPointF, QTime,
 )
 from PySide6.QtGui import (
     QIcon, QPixmap, QPainter, QPen, QColor, QFont, QPainterPath, QBrush, QFontMetrics,
+    QPolygonF,
 )
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QLabel, QPushButton, QLineEdit, QSpinBox,
@@ -44,11 +46,11 @@ from PySide6.QtWidgets import (
     QTextEdit, QPlainTextEdit, QTextBrowser, QGroupBox, QFileDialog,
     QMessageBox, QScrollArea, QFrame, QSizePolicy, QSplitter, QTabWidget,
     QProgressBar, QDialog, QFormLayout, QRadioButton, QButtonGroup,
-    QAbstractSpinBox,
+    QAbstractSpinBox, QCalendarWidget, QTimeEdit, QDialogButtonBox,
 )
 
 APP_NAME = "ADB Screen Tool"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 APP_AUTHOR = "涛声依旧"
 APP_EMAIL = "st800820@gmail.com"
 APP_REPO = "https://github.com/st800820/adb-screen-tool"
@@ -83,6 +85,28 @@ def asset_path(name: str) -> Path:
     return candidates[-1]
 
 
+def _ascii_stage_path(suffix: str = "") -> Path:
+    """在纯 ASCII 目录里生成一个暂存文件路径。
+
+    adb 的 Windows 版在路径含非 ASCII 字符时会报
+    "cannot create file/directory"，push / pull 必须经由纯 ASCII 目录中转。
+    """
+    base = None
+    for cand in (Path(os.environ.get("LOCALAPPDATA", "")) / "ADBScreenTool" / "tmp",
+                 Path(tempfile.gettempdir()) / "adbtool_tmp"):
+        try:
+            if cand.is_absolute() and str(cand).isascii():
+                cand.mkdir(parents=True, exist_ok=True)
+                base = cand
+                break
+        except OSError:
+            continue
+    if base is None:
+        base = Path(tempfile.gettempdir())
+    name = f"stage_{os.getpid()}_{int(time.time() * 1000)}{suffix}"
+    return base / name
+
+
 class Config:
     """极简 JSON 配置持久化，保存在程序目录（不可写时回退到用户目录）。"""
 
@@ -107,6 +131,8 @@ class Config:
         "rec_duration": 60,        # 秒，0 = 手动停止
         "rec_delay": 0,            # 延迟启动秒数
         "rec_daily": "",           # 每日定时 HH:MM，空 = 不启用
+        "rec_start": "",           # 指定开始日期时间（ISO 格式），空 = 不启用
+        "rec_end": "",             # 指定结束日期时间（ISO 格式），空 = 不启用
     }
 
     def __init__(self):
@@ -361,18 +387,23 @@ class AdbClient:
 
         直接杀本地 adb 进程会导致 MP4 缺少 moov 索引而无法播放，
         因此这里通过设备端 PID 精确发送中断信号。
+
+        进程名必须精确等于 screenrecord：模糊匹配会命中
+        com.miui.screenrecorder（小米系统录屏）等无关进程，
+        导致 "Operation not permitted" 且真正的录屏进程收不到信号。
         """
         target = serial or self.serial
         pid = ""
         for cmd in ("ps -A", "ps"):
             out = self.shell_on(target, cmd, timeout=15) or ""
             for line in out.splitlines():
-                if "screenrecord" not in line or "grep" in line:
-                    continue
                 parts = line.split()
-                if len(parts) > 1 and parts[1].isdigit():
-                    pid = parts[1]
-                    break
+                if len(parts) < 2 or not parts[1].isdigit():
+                    continue
+                if parts[-1] != "screenrecord":
+                    continue
+                pid = parts[1]
+                break
             if pid:
                 break
         if not pid:
@@ -383,6 +414,51 @@ class AdbClient:
             return False, "未找到设备端 screenrecord 进程"
         self.shell_on(target, f"kill -INT {pid}", timeout=15)
         return True, f"已向设备端 screenrecord（PID {pid}）发送停止信号"
+
+    def wake_screen(self, serial: str = "") -> tuple:
+        """唤醒屏幕并解除锁屏。
+
+        Android 11+ 的 screenrecord 在息屏 / 锁屏状态下会立即报错
+        "ERROR: INVALID_LAYER_STACK, please check your display state."
+        并以返回码 218 退出，设备端只留下 0 字节空文件。
+        因此开始录制前必须先唤醒屏幕。
+        """
+        target = serial or self.serial
+        if not target:
+            return False, "无设备"
+        self.shell_on(target, "input keyevent KEYCODE_WAKEUP", timeout=10)
+        self.shell_on(target, "wm dismiss-keyguard", timeout=10)
+        return True, "已唤醒屏幕并解除锁屏"
+
+    def screen_state(self, serial: str = "") -> dict:
+        """读取屏幕状态（是否点亮 / 是否处于锁屏），用于失败诊断。
+
+        MIUI 等系统在锁屏梦镜状态下 screencap 会静默失败（返回码 1、
+        产出 0 字节），只有拿到这两个标志才能给出准确的提示。
+        """
+        target = serial or self.serial
+        out = self.shell_on(target, "dumpsys window", timeout=15) or ""
+        state = {"awake": False, "locked": False, "known": False}
+        for line in out.splitlines():
+            line = line.strip()
+            if line.startswith("mAwake="):
+                state["awake"] = "mAwake=true" in line
+                state["known"] = True
+            elif "mDreamingLockscreen=" in line:
+                state["locked"] = "mDreamingLockscreen=true" in line
+                state["known"] = True
+        return state
+
+    def screen_state_text(self, serial: str = "") -> str:
+        """屏幕状态的可读描述。"""
+        st = self.screen_state(serial)
+        if not st.get("known"):
+            return ""
+        if not st.get("awake"):
+            return "设备屏幕处于息屏状态"
+        if st.get("locked"):
+            return "设备处于锁屏状态（部分系统锁屏时无法截屏/录屏，请先解锁）"
+        return ""
 
     # ---------- 连接 ----------
     def devices(self):
@@ -491,10 +567,48 @@ class AdbClient:
         return props
 
     def pull(self, remote: str, local: str, timeout: int = 120):
-        return self.run(self._s(["pull", remote, local]), timeout=timeout)
+        """把设备端文件拉到本地。
+
+        adb 的 Windows 版在**目标路径含非 ASCII 字符**时会报
+        "cannot create file/directory" 而直接失败（中文目录必现）。
+        因此非 ASCII 路径统一先拉到纯 ASCII 的暂存目录，
+        再由 Python 搬运到最终位置。
+        """
+        local_path = Path(local)
+        if str(local_path).isascii():
+            return self.run(self._s(["pull", remote, local]), timeout=timeout)
+        stage = _ascii_stage_path(local_path.suffix)
+        rc, out, err = self.run(self._s(["pull", remote, str(stage)]), timeout=timeout)
+        if rc != 0 or not stage.exists():
+            try:
+                stage.unlink()
+            except OSError:
+                pass
+            return rc, out, err
+        try:
+            local_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(stage), str(local_path))
+        except OSError as exc:
+            return rc, out, (err + f"\n搬运到本地失败：{exc}").strip()
+        return rc, out, err
 
     def push(self, local: str, remote: str, timeout: int = 300):
-        return self.run(self._s(["push", local, remote]), timeout=timeout)
+        """把本地文件推到设备端（非 ASCII 本地路径同样需要暂存中转）。"""
+        local_path = Path(local)
+        if str(local_path).isascii():
+            return self.run(self._s(["push", local, remote]), timeout=timeout)
+        stage = _ascii_stage_path(local_path.suffix)
+        try:
+            shutil.copy2(str(local_path), str(stage))
+        except OSError as exc:
+            return 1, "", f"复制到暂存目录失败：{exc}"
+        try:
+            return self.run(self._s(["push", str(stage), remote]), timeout=timeout)
+        finally:
+            try:
+                stage.unlink()
+            except OSError:
+                pass
 
     def install(self, apk: str, extra=()):
         args = self._s(["install"] + list(extra) + [apk])
@@ -762,6 +876,105 @@ class SegmentPrefixInput(SegmentBoxes):
     def prefix(self) -> str:
         p = self.parts()
         return ".".join(p) if all(p) else ""
+
+
+class DateTimeDialog(QDialog):
+    """日历 + 时间编辑器的组合对话框。
+
+    比直接使用 QDateTimeEdit 更直观：年月日用日历网格点选，
+    时分秒用独立的时间编辑器微调。
+    """
+
+    def __init__(self, value: datetime.datetime, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("选择日期与时间")
+        self.setModal(True)
+        self.resize(360, 430)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(10)
+
+        self.cal = QCalendarWidget(self)
+        self.cal.setGridVisible(True)
+        self.cal.setSelectedDate(value.date())
+        lay.addWidget(self.cal, 1)
+
+        trow = QHBoxLayout()
+        tl = QLabel("时间")
+        tl.setObjectName("FieldLabel")
+        self.time_edit = QTimeEdit(QTime(value.hour, value.minute, value.second), self)
+        self.time_edit.setDisplayFormat("HH:mm:ss")
+        self.time_edit.setObjectName("FieldInput")
+        trow.addWidget(tl)
+        trow.addWidget(self.time_edit, 1)
+        lay.addLayout(trow)
+
+        quick = QHBoxLayout()
+        for text, delta in (("+1 分钟", 60), ("+10 分钟", 600),
+                            ("+1 小时", 3600), ("+1 天", 86400)):
+            b = QPushButton(text)
+            b.setObjectName("GhostButton")
+            b.clicked.connect(lambda _=False, d=delta: self._shift(d))
+            quick.addWidget(b)
+        quick.addStretch(1)
+        lay.addLayout(quick)
+
+        btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        btns.button(QDialogButtonBox.Ok).setText("确定")
+        btns.button(QDialogButtonBox.Cancel).setText("取消")
+        btns.accepted.connect(self.accept)
+        btns.rejected.connect(self.reject)
+        lay.addWidget(btns)
+
+    def _shift(self, seconds):
+        cur = self.value() + datetime.timedelta(seconds=seconds)
+        self.cal.setSelectedDate(cur.date())
+        self.time_edit.setTime(cur.time())
+
+    def value(self) -> datetime.datetime:
+        return datetime.datetime.combine(
+            self.cal.selectedDate().toPython(), self.time_edit.time().toPython())
+
+
+class DateTimePicker(QWidget):
+    """日期时间选择控件：只读输入框 + 「选择」按钮弹出日历。
+
+    用于录制开始 / 结束时间等场景，一处组件可多处复用，
+    也便于统一持久化（直接读写 datetime 对象）。
+    """
+
+    def __init__(self, value=None, parent=None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        self.edit = QLineEdit()
+        self.edit.setObjectName("FieldInput")
+        self.edit.setReadOnly(True)
+        self.edit.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self.edit, 1)
+        self.btn = QPushButton("选择")
+        self.btn.setObjectName("GhostButton")
+        self.btn.setCursor(Qt.PointingHandCursor)
+        self.btn.clicked.connect(self._open)
+        lay.addWidget(self.btn)
+        self._dt = value or datetime.datetime.now().replace(second=0, microsecond=0)
+        self._sync()
+
+    def _sync(self):
+        self.edit.setText(self._dt.strftime("%Y-%m-%d %H:%M:%S"))
+
+    def dateTime(self) -> datetime.datetime:
+        return self._dt
+
+    def setDateTime(self, dt: datetime.datetime):
+        self._dt = dt
+        self._sync()
+
+    def _open(self):
+        dlg = DateTimeDialog(self._dt, self)
+        if dlg.exec() == QDialog.Accepted:
+            self.setDateTime(dlg.value())
 
 
 class Sparkline(QWidget):
@@ -1040,19 +1253,31 @@ class ScreenshotPage(BasePage):
             n += 1
 
         data = self._exec_out_screencap()
+        if data[:4] != b"\x89PNG":
+            # 息屏 / 锁屏状态下 screencap 会直接失败：唤醒屏幕后重试一次
+            try:
+                self.adb.wake_screen()
+            except Exception:
+                pass
+            time.sleep(0.6)
+            data = self._exec_out_screencap()
         if data[:4] == b"\x89PNG":
             target.write_bytes(data)
         else:
             rc, out, err = adb.run(adb._s(["shell", "screencap", "-p", remote]), timeout=40)
             if rc != 0:
-                raise AdbError(f"设备截屏失败：{(err or out).strip()[:200]}")
+                detail = (err or out).strip()[:200] or f"返回码 {rc}"
+                hint = self.adb.screen_state_text() or ""
+                raise AdbError(f"设备截屏失败：{detail}"
+                               + (f"（{hint}）" if hint else ""))
             rc, out, err = adb.pull(remote, str(target), timeout=120)
             adb.shell(f"rm -f {remote}", timeout=20)     # 设备端临时文件清理
             if rc != 0 or not target.exists():
                 raise AdbError(f"拉取截图失败：{(err or out).strip()[:200]}")
         if target.exists() and target.stat().st_size == 0:
             target.unlink(missing_ok=True)
-            raise AdbError("截图文件为空，已删除")
+            hint = self.adb.screen_state_text() or ""
+            raise AdbError("截图文件为空，已删除" + (f"（{hint}）" if hint else ""))
         return str(target)
 
     def _exec_out_screencap(self):
@@ -1143,6 +1368,9 @@ class RecordPage(BasePage):
 
     依赖设备端 screenrecord（Android 4.4 起提供）。旧系统单段上限 180 秒，
     超过时自动分段续录；停止时向设备端进程发 SIGINT，保证 MP4 索引完整可播放。
+
+    定时方式：立即 / 延迟 N 秒 / 每日定时 / 指定开始日期时间 /
+    指定开始与结束日期时间（结束时刻到达自动停止）。
     """
 
     FORMATS = (("MP4（H.264，兼容性最好）", "mp4"),
@@ -1154,7 +1382,9 @@ class RecordPage(BasePage):
              ("640 × 360", "640x360"))
     SCHEDULES = (("立即开始", "now"),
                  ("延迟若干秒后开始", "delay"),
-                 ("每日定时开始", "daily"))
+                 ("每日定时开始", "daily"),
+                 ("指定开始日期时间", "at"),
+                 ("指定开始与结束日期时间", "range"))
 
     def __init__(self, main):
         super().__init__(main)
@@ -1166,31 +1396,47 @@ class RecordPage(BasePage):
         self._stop_flag = False
         self._timer = None
         self._pending_timer = None
-        self._daily_timer = None
+        self._sched_timer = None
         self._daily_last = ""
         self._files = []
         self._caps = {}
+        self._start_at = None
+        self._end_at = None
+        self._armed = False
+        self._fired = False
 
         # ---------------- 左：设置区 ----------------
         left = Card("录制设置")
-        left.setFixedWidth(410)
+        left.setFixedWidth(448)
 
-        left.add(self._lbl("输出格式"))
+        # 设置项放进滚动区：内容变高时底部按钮不会被挤出可视区
+        _scroll = QScrollArea()
+        _scroll.setWidgetResizable(True)
+        _scroll.setFrameShape(QFrame.NoFrame)
+        _scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        _holder = QWidget()
+        _lay = QVBoxLayout(_holder)
+        _lay.setContentsMargins(0, 0, 0, 0)
+        _lay.setSpacing(0)
+        _scroll.setWidget(_holder)
+        left.add(_scroll)
+
+        _lay.addWidget(self._lbl("输出格式"))
         self.fmt_combo = QComboBox()
         for text, data in self.FORMATS:
             self.fmt_combo.addItem(text, data)
         self.fmt_combo.setObjectName("FieldInput")
         self.fmt_combo.currentIndexChanged.connect(self.update_name_preview)
-        left.add(self.fmt_combo)
+        _lay.addWidget(self.fmt_combo)
 
-        left.add(self._lbl("分辨率"))
+        _lay.addWidget(self._lbl("分辨率"))
         self.size_combo = QComboBox()
         for text, data in self.SIZES:
             self.size_combo.addItem(text, data)
         self.size_combo.setObjectName("FieldInput")
-        left.add(self.size_combo)
+        _lay.addWidget(self.size_combo)
 
-        left.add(self._lbl("视频码率"))
+        _lay.addWidget(self._lbl("视频码率"))
         brow = QHBoxLayout()
         self.bitrate_spin = QSpinBox()
         self.bitrate_spin.setRange(1, 100)
@@ -1201,11 +1447,11 @@ class RecordPage(BasePage):
         brow.addWidget(self.bitrate_spin)
         brow.addWidget(QLabel("Mbps"))
         brow.addStretch(1)
-        left.add_layout(brow)
+        _lay.addLayout(brow)
 
-        left.add(hline())
+        _lay.addWidget(hline())
 
-        left.add(self._lbl("保存路径"))
+        _lay.addWidget(self._lbl("保存路径"))
         drow = QHBoxLayout()
         self.dir_edit = QLineEdit(self._rec_dir())
         self.dir_edit.setReadOnly(True)
@@ -1220,61 +1466,108 @@ class RecordPage(BasePage):
         drow.addWidget(self.dir_edit, 1)
         drow.addWidget(browse)
         drow.addWidget(opener)
-        left.add_layout(drow)
+        _lay.addLayout(drow)
 
-        left.add(self._lbl("文件名格式"))
+        _lay.addWidget(self._lbl("文件名格式"))
         self.name_edit = QLineEdit(self.main.cfg["rec_name_tpl"])
         self.name_edit.setObjectName("FieldInput")
         self.name_edit.textChanged.connect(self.update_name_preview)
-        left.add(self.name_edit)
+        _lay.addWidget(self.name_edit)
         self.name_hint = QLabel("")
         self.name_hint.setObjectName("Hint")
-        left.add(self.name_hint)
+        _lay.addWidget(self.name_hint)
 
-        left.add(hline())
+        _lay.addWidget(hline())
 
-        left.add(self._lbl("定时录制"))
+        _lay.addWidget(self._lbl("定时录制"))
         self.schedule_combo = QComboBox()
         for text, data in self.SCHEDULES:
             self.schedule_combo.addItem(text, data)
         self.schedule_combo.setObjectName("FieldInput")
         self.schedule_combo.currentIndexChanged.connect(self._sync_schedule)
-        left.add(self.schedule_combo)
+        _lay.addWidget(self.schedule_combo)
 
-        srow = QHBoxLayout()
+        # --- 延迟 N 秒 ---
+        self.delay_row = QWidget()
+        drow1 = QHBoxLayout(self.delay_row)
+        drow1.setContentsMargins(0, 0, 0, 0)
+        drow1.setSpacing(6)
         self.delay_lbl = QLabel("延迟秒数")
         self.delay_lbl.setObjectName("FieldLabel")
         self.delay_spin = QSpinBox()
         self.delay_spin.setRange(1, 3600)
         self.delay_spin.setValue(int(self.main.cfg["rec_delay"]) or 5)
-        self.delay_spin.setFixedWidth(76)
+        self.delay_spin.setFixedWidth(84)
         self.delay_spin.setAlignment(Qt.AlignCenter)
         self.delay_spin.setObjectName("FieldInput")
-        self.daily_lbl = QLabel("每日时刻 HH:MM")
-        self.daily_lbl.setObjectName("FieldLabel")
-        self.daily_edit = QLineEdit(str(self.main.cfg["rec_daily"] or "09:00"))
-        self.daily_edit.setFixedWidth(92)
-        self.daily_edit.setAlignment(Qt.AlignCenter)
-        self.daily_edit.setObjectName("FieldInput")
-        srow.addWidget(self.delay_lbl)
-        srow.addWidget(self.delay_spin)
-        srow.addWidget(self.daily_lbl)
-        srow.addWidget(self.daily_edit)
-        srow.addStretch(1)
-        left.add_layout(srow)
+        drow1.addWidget(self.delay_lbl)
+        drow1.addWidget(self.delay_spin)
+        drow1.addStretch(1)
+        _lay.addWidget(self.delay_row)
 
-        left.add(self._lbl("录制时长（倒计时结束自动停止）"))
+        # --- 每日定时时刻 ---
+        self.daily_row = QWidget()
+        drow2 = QHBoxLayout(self.daily_row)
+        drow2.setContentsMargins(0, 0, 0, 0)
+        drow2.setSpacing(6)
+        self.daily_lbl = QLabel("每日时刻")
+        self.daily_lbl.setObjectName("FieldLabel")
+        daily_raw = str(self.main.cfg["rec_daily"] or "09:00:00")
+        try:
+            hh, mm = daily_raw.split(":")[:2]
+            self.daily_edit = QTimeEdit(QTime(int(hh), int(mm)))
+        except Exception:
+            self.daily_edit = QTimeEdit(QTime(9, 0, 0))
+        self.daily_edit.setDisplayFormat("HH:mm:ss")
+        self.daily_edit.setObjectName("FieldInput")
+        drow2.addWidget(self.daily_lbl)
+        drow2.addWidget(self.daily_edit)
+        drow2.addStretch(1)
+        _lay.addWidget(self.daily_row)
+
+        # --- 指定开始日期时间 ---
+        self.start_row = QWidget()
+        srow = QHBoxLayout(self.start_row)
+        srow.setContentsMargins(0, 0, 0, 0)
+        srow.setSpacing(6)
+        self.start_lbl = QLabel("开始时间")
+        self.start_lbl.setObjectName("FieldLabel")
+        self.start_picker = DateTimePicker(
+            datetime.datetime.now().replace(second=0, microsecond=0) +
+            datetime.timedelta(minutes=1))
+        srow.addWidget(self.start_lbl)
+        srow.addWidget(self.start_picker, 1)
+        _lay.addWidget(self.start_row)
+
+        # --- 指定结束日期时间 ---
+        self.end_row = QWidget()
+        erow = QHBoxLayout(self.end_row)
+        erow.setContentsMargins(0, 0, 0, 0)
+        erow.setSpacing(6)
+        self.end_lbl = QLabel("结束时间")
+        self.end_lbl.setObjectName("FieldLabel")
+        self.end_picker = DateTimePicker(
+            datetime.datetime.now().replace(second=0, microsecond=0) +
+            datetime.timedelta(hours=1))
+        erow.addWidget(self.end_lbl)
+        erow.addWidget(self.end_picker, 1)
+        _lay.addWidget(self.end_row)
+
+        _lay.addWidget(self._lbl("录制时长（倒计时结束自动停止）"))
         durrow = QHBoxLayout()
-        self.duration_spin = QSpinBox()
-        self.duration_spin.setRange(0, 3600)
-        self.duration_spin.setValue(int(self.main.cfg["rec_duration"]) or 60)
-        self.duration_spin.setFixedWidth(76)
-        self.duration_spin.setAlignment(Qt.AlignCenter)
-        self.duration_spin.setObjectName("FieldInput")
-        durrow.addWidget(self.duration_spin)
-        durrow.addWidget(QLabel("秒（0 = 手动停止）"))
+        durrow.setSpacing(6)
+        self.duration_edit = QTimeEdit()
+        self.duration_edit.setDisplayFormat("HH:mm:ss")
+        self.duration_edit.setObjectName("FieldInput")
+        self.duration_edit.setFixedWidth(112)
+        try:
+            self.duration_edit.setTime(QTime(0, int(self.main.cfg["rec_duration"] or 60)))
+        except Exception:
+            self.duration_edit.setTime(QTime(0, 1, 0))
+        durrow.addWidget(self.duration_edit)
+        durrow.addWidget(QLabel("时:分:秒（00:00:00 = 手动停止）"))
         durrow.addStretch(1)
-        left.add_layout(durrow)
+        _lay.addLayout(durrow)
 
         self.btn_start = QPushButton("开始录制")
         self.btn_start.setObjectName("BigButton")
@@ -1289,7 +1582,7 @@ class RecordPage(BasePage):
         self.btn_stop.clicked.connect(self.stop_recording)
         left.add(self.btn_stop)
 
-        left.v.addStretch(1)
+        _lay.addStretch(1)
         root.addWidget(left)
 
         # ---------------- 右：状态区 ----------------
@@ -1323,7 +1616,10 @@ class RecordPage(BasePage):
             "说明：录制由设备端 screenrecord 完成，最长单段 180 秒；"
             "设置超过 180 秒时会自动分段续录并按 _part01、_part02 命名。"
             "停止时向设备端进程发送中断信号，保证生成的 MP4 索引完整、可直接播放。"
-            "WebM 输出依赖设备支持，不支持时自动回退为 MP4。")
+            "WebM 输出依赖设备支持，不支持时自动回退为 MP4。\n"
+            "Android 11+ 在息屏或锁屏状态下会拒绝录制，程序已自动在开始前唤醒屏幕并解除锁屏。"
+            "定时方式可选立即、延迟、每日、指定开始时间、开始+结束时段（结束时刻到达自动停止），"
+            "定时生效期间请保持软件运行。")
         note.setObjectName("Hint")
         note.setWordWrap(True)
         right.add(note)
@@ -1340,6 +1636,10 @@ class RecordPage(BasePage):
         return l
 
     def _rec_dir(self):
+        # 以输入框显示的目录为准（可与配置不一致时优先显示值）
+        txt = self.dir_edit.text().strip() if hasattr(self, "dir_edit") else ""
+        if txt:
+            return txt
         d = self.main.cfg["rec_dir"]
         return d or str(self.main.save_dir())
 
@@ -1363,16 +1663,40 @@ class RecordPage(BasePage):
         self.name_hint.setText(f"示例：{example}.{ext}")
 
     def _sync_schedule(self):
+        """按定时方式显示/隐藏对应的设置行。"""
         mode = self.schedule_combo.currentData()
-        self.delay_lbl.setVisible(mode == "delay")
-        self.delay_spin.setVisible(mode == "delay")
-        self.daily_lbl.setVisible(mode == "daily")
-        self.daily_edit.setVisible(mode == "daily")
+        self.delay_row.setVisible(mode == "delay")
+        self.daily_row.setVisible(mode == "daily")
+        self.start_row.setVisible(mode in ("at", "range"))
+        self.end_row.setVisible(mode == "range")
 
     @staticmethod
     def _hms(sec):
         sec = int(max(0, sec))
         return f"{sec // 3600:02d}:{sec % 3600 // 60:02d}:{sec % 60:02d}"
+
+    @staticmethod
+    def _fmt_size(total: int):
+        """产出大小：小于 1MB 用 KB 显示，避免显示成 0.0。"""
+        if total < 1024 * 1024:
+            return f"{total / 1024:.1f}", "KB"
+        return f"{total / 1024 / 1024:.1f}", "MB"
+
+    def _duration_secs(self) -> int:
+        """录制时长（秒）。00:00:00 表示手动停止。"""
+        t = self.duration_edit.time()
+        return t.hour() * 3600 + t.minute() * 60 + t.second()
+
+    def _persist_rec_cfg(self):
+        """把录制相关设置写回配置文件，下次启动沿用。"""
+        try:
+            self.main.cfg["rec_duration"] = self._duration_secs()
+            self.main.cfg["rec_delay"] = self.delay_spin.value()
+            self.main.cfg["rec_daily"] = self.daily_edit.time().toString("HH:mm:ss")
+            self.main.cfg["rec_start"] = self.start_picker.dateTime().isoformat(timespec="seconds")
+            self.main.cfg["rec_end"] = self.end_picker.dateTime().isoformat(timespec="seconds")
+        except Exception:
+            pass
 
     # ---------------- 调度 ----------------
     def start_recording(self):
@@ -1382,6 +1706,17 @@ class RecordPage(BasePage):
         if not self.require_device():
             return
         mode = self.schedule_combo.currentData()
+        self._stop_flag = False
+        self._armed = False
+        self._fired = False
+        self._end_at = None
+        self._start_at = None
+        self._persist_rec_cfg()
+
+        if mode == "now":
+            self._do_start()
+            return
+
         if mode == "delay":
             self._pending_secs = self.delay_spin.value()
             if self._pending_timer:
@@ -1392,14 +1727,41 @@ class RecordPage(BasePage):
             self.btn_start.setEnabled(False)
             self.state_lbl.setText(f"将在 {self._pending_secs} 秒后开始录制…")
             return
+
         if mode == "daily":
-            self._ensure_daily_timer()
+            self._daily_time = self.daily_edit.time()
+            self._armed = True
+            self._ensure_sched_timer()
+            self.btn_start.setEnabled(False)
             self.state_lbl.setText(
-                f"已启用每日定时录制：{self.daily_edit.text().strip()}（软件需保持运行）")
+                f"已启用每日定时录制：{self.daily_edit.time().toString('HH:mm:ss')}"
+                "（软件需保持运行）")
             self.main.banner.show_msg(
-                f"已设定每日 {self.daily_edit.text().strip()} 自动开始录制", "ok", 6000)
+                f"已设定每日 {self.daily_edit.time().toString('HH:mm:ss')} 自动开始录制",
+                "ok", 6000)
             return
-        self._do_start()
+
+        # at / range
+        self._start_at = self.start_picker.dateTime()
+        if mode == "range":
+            self._end_at = self.end_picker.dateTime()
+            if self._end_at <= self._start_at:
+                self._end_at += datetime.timedelta(days=1)
+        self._armed = True
+        self._ensure_sched_timer()
+        self.btn_start.setEnabled(False)
+        if mode == "range":
+            self.state_lbl.setText(
+                f"已设定录制时段：{self._start_at:%Y-%m-%d %H:%M:%S} → "
+                f"{self._end_at:%Y-%m-%d %H:%M:%S}（软件需保持运行）")
+            self.main.banner.show_msg(
+                f"已设定录制时段 {self._start_at:%m-%d %H:%M} → {self._end_at:%m-%d %H:%M}",
+                "ok", 8000)
+        else:
+            self.state_lbl.setText(
+                f"已设定开始时间：{self._start_at:%Y-%m-%d %H:%M:%S}（软件需保持运行）")
+            self.main.banner.show_msg(
+                f"已设定 {self._start_at:%Y-%m-%d %H:%M:%S} 自动开始录制", "ok", 8000)
 
     def _tick_pending(self):
         self._pending_secs -= 1
@@ -1410,25 +1772,41 @@ class RecordPage(BasePage):
         else:
             self.state_lbl.setText(f"将在 {self._pending_secs} 秒后开始录制…")
 
-    def _ensure_daily_timer(self):
-        if self._daily_timer is None:
-            self._daily_timer = QTimer(self)
-            self._daily_timer.timeout.connect(self._check_daily)
-            self._daily_timer.start(1000)
+    def _ensure_sched_timer(self):
+        if self._sched_timer is None:
+            self._sched_timer = QTimer(self)
+            self._sched_timer.timeout.connect(self._tick_schedule)
+            self._sched_timer.start(1000)
 
-    def _check_daily(self):
-        if self._proc is not None:
-            return
-        raw = self.daily_edit.text().strip()
-        parts = raw.split(":")
-        if len(parts) != 2 or not all(p.isdigit() for p in parts):
+    def _tick_schedule(self):
+        """每秒检查一次：到点开始 / 到点停止。"""
+        if not self._armed:
             return
         now = datetime.datetime.now()
-        key = now.strftime("%Y%m%d%H%M")
-        if self._daily_last == key:
+        if self._proc is not None:
+            # 录制中：到达设定的结束时间就自动停
+            if self._end_at and now >= self._end_at:
+                self._stop_flag = True
+                self.state_lbl.setText("已到设定的结束时间，正在停止录制…")
+                self.btn_stop.setEnabled(False)
             return
-        if now.hour == int(parts[0]) and now.minute == int(parts[1]):
-            self._daily_last = key
+        mode = self.schedule_combo.currentData()
+        if mode == "daily":
+            t = getattr(self, "_daily_time", None)
+            if t is None:
+                return
+            key = now.strftime("%Y%m%d%H%M")
+            if self._daily_last == key:
+                return
+            if now.hour == t.hour() and now.minute == t.minute():
+                self._daily_last = key
+                self.btn_start.setEnabled(True)
+                self._do_start()
+            return
+        if (mode in ("at", "range") and self._start_at and not self._fired
+                and now >= self._start_at):
+            self._fired = True
+            self.btn_start.setEnabled(True)
             self._do_start()
 
     # ---------------- 录制 ----------------
@@ -1437,28 +1815,36 @@ class RecordPage(BasePage):
         ext = self.fmt_combo.currentData() or "mp4"
         size = self.size_combo.currentData() or ""
         bitrate = self.bitrate_spin.value()
-        duration = self.duration_spin.value()
+        duration = self._duration_secs()
         tpl = self.name_edit.text() or "yyyyMMddHHmmss"
         base = self.main.render_name(tpl, datetime.datetime.now())
         target_dir = self._rec_dir()
         self.main.set_busy(True, "准备录制…")
 
         def prep():
-            caps = self.adb.screenrecord_caps(serial)
+            adb = self.adb
+            caps = adb.screenrecord_caps(serial)
             note = ""
             use_ext = ext
             if use_ext == "webm" and not caps.get("webm"):
                 use_ext = "mp4"
                 note = "设备端 screenrecord 不支持 WebM 输出，已自动回退为 MP4"
+            # Android 11+ 息屏 / 锁屏时 screenrecord 会立即以
+            # INVALID_LAYER_STACK 退出（只留 0 字节空文件），必须先唤醒屏幕
+            try:
+                adb.wake_screen(serial)
+            except Exception:
+                pass
+            time.sleep(0.8)
             return caps, use_ext, note
 
         def prep_done(res):
-            caps, ext, note = res
+            caps, use_ext, note = res
             self.main.set_busy(False)
             if note:
                 self.main.banner.show_msg(note, "info", 7000)
             self._caps = caps
-            self._launch(base, ext, size, bitrate, duration, target_dir, caps)
+            self._launch(base, use_ext, size, bitrate, duration, target_dir, caps)
 
         def prep_fail(e):
             self.main.set_busy(False)
@@ -1478,7 +1864,7 @@ class RecordPage(BasePage):
         self.state_lbl.setText("录制中…")
         self.metric_elapsed.set_value(self._hms(0))
         self.metric_left.set_value(self._hms(duration) if duration > 0 else "手动停止")
-        self.metric_size.set_value("0.0")
+        self.metric_size.set_value("0.0", "KB")
         if self._timer:
             self._timer.stop()
         self._timer = QTimer(self)
@@ -1489,21 +1875,27 @@ class RecordPage(BasePage):
             return self._record_job(base, ext, size, bitrate, duration,
                                     target_dir, caps)
 
-        def done(files):
-            self._finish(files)
+        def done(result):
+            files, errors = result
+            self._finish(files, errors)
 
         def fail(e):
-            self._finish([])
+            self._finish([], [str(e)])
             self.main.banner.show_msg(f"录制失败：{e}", "err", 9000)
 
         self.worker(job, on_done=done, on_fail=fail)
 
     def _record_job(self, base, ext, size, bitrate, duration, target_dir, caps):
-        """后台线程执行实际录制：分段 → 拉回本地 → 清理设备端临时文件。"""
+        """后台线程执行实际录制：分段 → 拉回本地 → 清理设备端临时文件。
+
+        返回 (文件列表, 错误信息列表)。拉取失败时**保留设备端文件**，
+        以免数据彻底丢失，并把失败原因回传给界面。
+        """
         adb = self.adb
         serial = self.main.serial
         unlimited = bool(caps.get("unlimited"))
         files = []
+        errors = []
         seg = 0
         remaining = duration
         while True:
@@ -1542,24 +1934,36 @@ class RecordPage(BasePage):
                     break
                 time.sleep(0.35)
             self._proc = None
+            out = ""
             try:
                 if proc.stdout:
-                    proc.stdout.read()
+                    out = proc.stdout.read().decode("utf-8", "replace")
             except Exception:
                 pass
+            out = (out or "").strip()
+            if out:
+                errors.append(out[:200])
 
             local = Path(target_dir) / f"{part}.{ext}"
+            pulled = False
+            pull_err = ""
             try:
                 adb.pull(remote, str(local), timeout=900)
-            except Exception:
-                local = None
-            try:
-                adb.shell_on(serial, f"rm -f {remote}", timeout=20)
-            except Exception:
-                pass
-            if local and local.exists() and local.stat().st_size > 0:
+                pulled = local.exists() and local.stat().st_size > 0
+                if local.exists() and not pulled:
+                    pull_err = "设备端文件为 0 字节（screenrecord 未能真正启动）"
+            except Exception as exc:
+                pull_err = str(exc)
+            if pulled:
                 files.append(str(local))
                 self._files = list(files)
+                try:
+                    adb.shell_on(serial, f"rm -f {remote}", timeout=20)
+                except Exception:
+                    pass
+            else:
+                # 拉取失败：保留设备端文件，供用户用 adb 手动取回
+                errors.append(f"{remote} 拉取失败：{pull_err or '未知原因'}")
 
             if self._stop_flag:
                 break
@@ -1567,7 +1971,7 @@ class RecordPage(BasePage):
                 remaining -= limit
                 if remaining <= 0:
                     break
-        return files
+        return files, errors
 
     def _tick(self):
         elapsed = int(time.time() - self._start_ts)
@@ -1588,7 +1992,8 @@ class RecordPage(BasePage):
                 total += os.path.getsize(p)
             except OSError:
                 pass
-        self.metric_size.set_value(f"{total / 1024 / 1024:.1f}")
+        val, unit = self._fmt_size(total)
+        self.metric_size.set_value(val, unit)
 
     def stop_recording(self):
         if self._proc is None:
@@ -1597,10 +2002,13 @@ class RecordPage(BasePage):
         self.state_lbl.setText("正在停止录制…")
         self.btn_stop.setEnabled(False)
 
-    def _finish(self, files):
+    def _finish(self, files, errors=None):
         if self._timer:
             self._timer.stop()
         self._proc = None
+        # 每日定时需保持待命状态，保证次日仍能自动触发
+        if self.schedule_combo.currentData() != "daily":
+            self._armed = False
         self.btn_start.setEnabled(True)
         self.btn_stop.setEnabled(False)
         self.progress.setVisible(False)
@@ -1612,16 +2020,28 @@ class RecordPage(BasePage):
                 total += os.path.getsize(f)
             except OSError:
                 pass
-        self.metric_size.set_value(f"{total / 1024 / 1024:.1f}")
+        val, unit = self._fmt_size(total)
+        self.metric_size.set_value(val, unit)
+        errors = [e for e in (errors or []) if e]
         if files:
             self.state_lbl.setText(
-                f"录制完成：{len(files)} 个文件，共 {total / 1024 / 1024:.1f} MB，"
+                f"录制完成：{len(files)} 个文件，共 {val} {unit}，"
                 f"已保存到 {self._rec_dir()}")
             self.main.banner.show_msg(
                 f"录制完成，{len(files)} 个文件已保存到 {self._rec_dir()}", "ok", 8000)
+            if errors:
+                self.main.banner.show_msg(
+                    f"录制完成，但有 {len(errors)} 条警告：{errors[0][:120]}", "info", 9000)
         else:
-            self.state_lbl.setText("录制结束（未生成文件）")
-            self.main.banner.show_msg("录制结束，未生成文件", "err", 6000)
+            reason = errors[0] if errors else ""
+            if "INVALID_LAYER_STACK" in " ".join(errors):
+                reason = (reason + "（屏幕显示层不可用，请确认设备已解锁且屏幕点亮）").strip()
+            self.state_lbl.setText(
+                f"录制结束（未生成文件）{'：' + reason if reason else ''}")
+            detail = "；".join(errors[:3])
+            self.main.banner.show_msg(
+                f"录制结束，未生成文件。{detail}" if detail else "录制结束，未生成文件",
+                "err", 10000)
 
     def stop_any(self):
         """关闭窗口时中止仍在进行的录制。"""
@@ -1686,6 +2106,9 @@ UNINSTALL_STYLE = {
     "safe": ("通常可安全卸载", "#15803D", "#DCFCE7"),
 }
 
+# 卸载建议排序权重：数值越小越靠前（点表头升序即可把「可安全卸载」顶到最前）
+UNINSTALL_SORT_KEY = {"safe": 0, "caution": 1, "forbid": 2}
+
 
 def analyze_package(pkg: str, is_system: bool) -> tuple:
     """根据包名推断应用用途与卸载建议。
@@ -1712,6 +2135,25 @@ def analyze_package(pkg: str, is_system: bool) -> tuple:
 
 
 # ---------------------------------------------------------------- 应用管理页
+
+class SortableItem(QTableWidgetItem):
+    """带自定义排序键的表格单元格。
+
+    QTableWidget 的表头排序最终调用的是单元格自身的 operator<，
+    因此自定义排序必须落在 item 上（覆写 QTableWidget.lessThan 不生效）。
+    sort_key 为 None 时退回按文本比较。
+    """
+
+    def __init__(self, text: str, sort_key=None):
+        super().__init__(text)
+        self.sort_key = sort_key
+
+    def __lt__(self, other):
+        if (self.sort_key is not None and isinstance(other, SortableItem)
+                and other.sort_key is not None):
+            return self.sort_key < other.sort_key
+        return self.text() < other.text()
+
 
 class AppPage(BasePage):
     def __init__(self, main):
@@ -1778,11 +2220,15 @@ class AppPage(BasePage):
         self.pkg_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.pkg_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.pkg_table.verticalHeader().setVisible(False)
+        # 点击表头即可排序；「卸载建议」列按档位排（可安全卸载 → 谨慎 → 不可卸载）
+        self.pkg_table.setSortingEnabled(True)
+        self.pkg_table.horizontalHeader().setSectionsClickable(True)
         list_card.add(self.pkg_table)
         hint2 = QLabel(
             "「用途分析」与「卸载建议」依据包名规则推断，仅供参考："
             "标红为系统关键组件不可卸载，标黄为卸载可能影响系统功能，"
-            "标绿为通常可安全卸载；实际以设备厂商策略为准。")
+            "标绿为通常可安全卸载；实际以设备厂商策略为准。"
+            "点击表头可排序，其中点「卸载建议」表头会把「通常可安全卸载」排到最前。")
         hint2.setObjectName("Hint")
         hint2.setWordWrap(True)
         list_card.add(hint2)
@@ -1915,21 +2361,26 @@ class AppPage(BasePage):
             return rows
 
         def done(rows):
-            self.pkg_table.setRowCount(len(rows))
+            table = self.pkg_table
+            table.setSortingEnabled(False)
+            table.setRowCount(len(rows))
             for i, (pkg, path, kind, usage, advice, level) in enumerate(rows):
-                for col, val in ((0, pkg), (1, path), (2, kind), (3, usage), (4, advice)):
+                for col, val in ((0, pkg), (1, path), (2, kind), (3, usage)):
                     it = QTableWidgetItem(val)
                     it.setToolTip(val)
-                    self.pkg_table.setItem(i, col, it)
-                # 卸载建议按档位着色，便于一眼判断
+                    table.setItem(i, col, it)
+                # 卸载建议：带排序键，点表头升序即「可安全卸载 → 谨慎 → 不可卸载」
                 fg, bg = UNINSTALL_STYLE[level][1], UNINSTALL_STYLE[level][2]
-                it = self.pkg_table.item(i, 4)
+                it = SortableItem(advice, UNINSTALL_SORT_KEY.get(level, 3))
+                it.setToolTip(advice)
                 it.setForeground(QColor(fg))
                 it.setBackground(QColor(bg))
                 it.setTextAlignment(Qt.AlignCenter)
+                table.setItem(i, 4, it)
                 if level == "forbid":
-                    self.pkg_table.item(i, 3).setForeground(QColor("#9CA3AF"))
+                    table.item(i, 3).setForeground(QColor("#9CA3AF"))
             self._fit_columns()
+            table.setSortingEnabled(True)
 
         self.worker(job, on_done=done,
                     on_fail=lambda e: self.main.banner.show_msg(f"读取应用列表失败：{e}", "err"))
@@ -2134,6 +2585,12 @@ INFO_ORDER = (
 
 
 class InfoPage(BasePage):
+    """设备信息（18 项）：卡片内容与行高自适应。
+
+    每张卡片的高度按其内容实际占用的行数计算，内容多的排在前面、
+    行高自动放大，内容少的挤在后面、行高自动压缩，保证信息不被裁切。
+    """
+
     def __init__(self, main):
         super().__init__(main)
         root = QVBoxLayout(self)
@@ -2156,21 +2613,82 @@ class InfoPage(BasePage):
         bar.addStretch(1)
         root.addLayout(bar)
 
-        self.grid = QGridLayout()
+        # 卡片放在滚动区里：行高放大后总高度可能超出窗口
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        holder = QWidget()
+        self._holder = holder
+        self.grid = QGridLayout(holder)
         self.grid.setSpacing(12)
-        root.addLayout(self.grid, 1)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        scroll.setWidget(holder)
+        root.addWidget(scroll, 1)
+
         self.fields = {}
+        self.cards = {}
         self._build_cards()
+        self._relayout_timer = QTimer(self)
+        self._relayout_timer.setSingleShot(True)
+        self._relayout_timer.timeout.connect(self._reflow)
 
     def _build_cards(self):
-        for i, name in enumerate(INFO_ORDER):
+        for name in INFO_ORDER:
             c = Card(name)
             v = QLabel("—")
             v.setObjectName("InfoValue")
             v.setWordWrap(True)
             c.add(v)
-            self.grid.addWidget(c, i // 3, i % 3)
+            self.cards[name] = c
             self.fields[name] = v
+        self._place(list(INFO_ORDER))
+
+    # ---------------- 布局自适应 ----------------
+    def _col_text_width(self) -> int:
+        """单列可用的文字宽度（像素）。"""
+        w = self._holder.width() or self.width()
+        if w <= 0:
+            w = 880
+        w = (w - self.grid.spacing() * 2) // 3
+        return max(160, w - 40)   # 减去卡片内边距 16×2 与余量
+
+    def _card_height(self, name: str, text_width: int) -> int:
+        """按内容实际行数计算卡片所需高度。"""
+        card = self.cards[name]
+        label = self.fields[name]
+        fm = QFontMetrics(label.font())
+        text = label.text() or "—"
+        rect = fm.boundingRect(0, 0, text_width, 10000,
+                               int(Qt.TextWordWrap) | int(Qt.AlignLeft) | int(Qt.AlignTop),
+                               text)
+        text_h = max(fm.height(), rect.height())
+        title_h = QFontMetrics(card.title_label.font()).height()
+        # 标题 10 间距 + 上下内边距 14×2
+        return title_h + 10 + text_h + 30
+
+    def _place(self, names):
+        """按给定顺序把卡片摆进网格（每行 3 个）。"""
+        while self.grid.count():
+            self.grid.takeAt(0)
+        for i, name in enumerate(names):
+            self.grid.addWidget(self.cards[name], i // 3, i % 3)
+        self.grid.setRowStretch((len(names) + 2) // 3, 1)
+
+    def _reflow(self):
+        """重排 + 自适应行高：长内容置前并放大行高，短内容压缩行高。"""
+        text_width = self._col_text_width()
+        heights = {n: self._card_height(n, text_width) for n in INFO_ORDER}
+        for name, h in heights.items():
+            self.cards[name].setFixedHeight(h)
+        # 「设备类型」固定第一项，其余按内容长度降序（长的在前）
+        rest = [n for n in INFO_ORDER if n != "设备类型"]
+        rest.sort(key=lambda n: (-heights[n], INFO_ORDER.index(n)))
+        self._place(["设备类型"] + rest)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._relayout_timer.start(120)
 
     def refresh(self):
         if not self.require_device():
@@ -2212,6 +2730,7 @@ class InfoPage(BasePage):
             for k, v in data.items():
                 if k in self.fields:
                     self.fields[k].setText(v)
+            QTimer.singleShot(0, self._reflow)
 
         self.worker(job, on_done=done,
                     on_fail=lambda e: self.main.banner.show_msg(f"读取设备信息失败：{e}", "err"))
@@ -2695,6 +3214,8 @@ class ScanPage(BasePage):
         self.table = QTableWidget(0, len(self.COLS))
         self.table.setHorizontalHeaderLabels(list(self.COLS))
         self.table.verticalHeader().setVisible(False)
+        # 行高放大到能完整容纳操作列的「连接」按钮（此前文字被裁切）
+        self.table.verticalHeader().setDefaultSectionSize(44)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         hh = self.table.horizontalHeader()
@@ -2833,7 +3354,7 @@ class ScanPage(BasePage):
                     self.table.setItem(r, c, it)
                 btn = QPushButton("连接")
                 btn.setObjectName("PrimaryButton")
-                btn.setFixedSize(76, 26)
+                btn.setFixedSize(76, 30)
                 btn.setEnabled(bool(row[5]))
                 btn.clicked.connect(lambda _=False, host=row[0], target=row[5]:
                                    self.connect_device(host, target))
@@ -3189,44 +3710,148 @@ class PerfPage(BasePage):
 
 # ---------------------------------------------------------------- 远程控制页
 
+class DpadButton(QPushButton):
+    """遥控器方向键：用 QPainter 自绘三角形箭头。
+
+    不依赖字体符号（◀ ▶ 在部分环境会显示为豆腐块）。
+    """
+
+    R = 11
+
+    def __init__(self, direction: str, parent=None):
+        super().__init__(parent)
+        self.direction = direction
+        self.setFixedSize(62, 62)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAutoRepeat(True)          # 长按连发
+        self.setAutoRepeatDelay(420)
+        self.setAutoRepeatInterval(160)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        rect = self.rect().adjusted(1, 1, -2, -2)
+        if self.isDown():
+            bg = QColor("#C3D6F5")
+        elif self.underMouse():
+            bg = QColor("#D7E3F8")
+        else:
+            bg = QColor("#E8EEF9")
+        path = QPainterPath()
+        path.addRoundedRect(rect, self.R, self.R)
+        p.setPen(Qt.NoPen)
+        p.setBrush(bg)
+        p.drawPath(path)
+
+        # 箭头三角形
+        cx, cy = rect.center().x(), rect.center().y()
+        s = 11
+        if self.direction == "up":
+            tri = QPolygonF([QPointF(cx, cy - s), QPointF(cx - s, cy + s * 0.8),
+                              QPointF(cx + s, cy + s * 0.8)])
+        elif self.direction == "down":
+            tri = QPolygonF([QPointF(cx, cy + s), QPointF(cx - s, cy - s * 0.8),
+                              QPointF(cx + s, cy - s * 0.8)])
+        elif self.direction == "left":
+            tri = QPolygonF([QPointF(cx - s, cy), QPointF(cx + s * 0.8, cy - s),
+                              QPointF(cx + s * 0.8, cy + s)])
+        else:
+            tri = QPolygonF([QPointF(cx + s, cy), QPointF(cx - s * 0.8, cy - s),
+                              QPointF(cx - s * 0.8, cy + s)])
+        p.setBrush(QColor("#2563EB"))
+        p.drawPolygon(tri)
+
+
 class ControlPage(BasePage):
+    """远程控制：遥控器式布局。
+
+    左侧是十字方向键（D-pad）+ 中心确定键，右侧是 HOME / 返回 / 最近任务 /
+    电源 / 菜单 / 音量等功能键；方向键支持长按连发。
+    下方保留常用操作、文本输入、点击与滑动。
+    """
+
     def __init__(self, main):
         super().__init__(main)
-        root = QVBoxLayout(self)
+        root = QHBoxLayout(self)
         root.setContentsMargins(16, 16, 16, 16)
         root.setSpacing(14)
 
-        key_card = Card("按键")
-        grid = QGridLayout()
-        grid.setSpacing(8)
-        keys = [
-            ("HOME", "HOME"), ("返回", "BACK"), ("最近任务", "APP_SWITCH"),
-            ("电源", "POWER"), ("音量+", "VOLUME_UP"), ("音量-", "VOLUME_DOWN"),
-            ("菜单", "MENU"), ("上", "DPAD_UP"), ("下", "DPAD_DOWN"),
-            ("左", "DPAD_LEFT"), ("右", "DPAD_RIGHT"), ("确定", "ENTER"),
+        # ================= 左：遥控器 =================
+        remote = Card("遥控器")
+        rlay = QVBoxLayout()
+        rlay.setSpacing(16)
+
+        top = QHBoxLayout()
+        top.setSpacing(22)
+
+        # --- 十字方向键 ---
+        dpad = QGridLayout()
+        dpad.setSpacing(3)
+        self._arrow(dpad, "up", "DPAD_UP", 0, 1)
+        self._arrow(dpad, "left", "DPAD_LEFT", 1, 0)
+        self._arrow(dpad, "right", "DPAD_RIGHT", 1, 2)
+        self._arrow(dpad, "down", "DPAD_DOWN", 2, 1)
+        ok_btn = QPushButton("确定")
+        ok_btn.setObjectName("DpadCenter")
+        ok_btn.setFixedSize(50, 50)
+        ok_btn.setCursor(Qt.PointingHandCursor)
+        ok_btn.clicked.connect(lambda: self.key("ENTER"))
+        ok_wrap = QWidget()
+        ok_lay = QVBoxLayout(ok_wrap)
+        ok_lay.setContentsMargins(6, 6, 6, 6)
+        ok_lay.addWidget(ok_btn, 0, Qt.AlignCenter)
+        dpad.addWidget(ok_wrap, 1, 1)
+        top.addLayout(dpad)
+        top.addStretch(1)
+
+        # --- 功能键 ---
+        fn = QGridLayout()
+        fn.setSpacing(8)
+        func_keys = [
+            ("HOME", "HOME"), ("返回", "BACK"),
+            ("最近任务", "APP_SWITCH"), ("电源", "POWER"),
+            ("菜单", "MENU"), ("音量 +", "VOLUME_UP"),
+            ("音量 −", "VOLUME_DOWN"), ("静音", "VOLUME_MUTE"),
         ]
-        for i, (text, code) in enumerate(keys):
+        for i, (text, code) in enumerate(func_keys):
             b = QPushButton(text)
             b.setObjectName("GhostButton")
-            b.setMinimumHeight(38)
+            b.setMinimumHeight(40)
+            b.setMinimumWidth(108)
+            b.setCursor(Qt.PointingHandCursor)
             b.clicked.connect(lambda _=False, c=code: self.key(c))
-            grid.addWidget(b, i // 4, i % 4)
-        key_card.add_layout(grid)
-        root.addWidget(key_card)
+            fn.addWidget(b, i // 2, i % 2)
+        top.addLayout(fn)
+        top.addStretch(1)
+        rlay.addLayout(top)
+
+        hint = QLabel("方向键支持长按连续发送；「确定」相当于遥控器 OK 键。")
+        hint.setObjectName("Hint")
+        hint.setWordWrap(True)
+        rlay.addWidget(hint)
+        remote.add_layout(rlay)
+        root.addWidget(remote)
+
+        # ================= 右：辅助操作 =================
+        side = QWidget()
+        slay = QVBoxLayout(side)
+        slay.setContentsMargins(0, 0, 0, 0)
+        slay.setSpacing(14)
 
         act_card = Card("常用操作")
         arow = QHBoxLayout()
-        for text, cmd in (("息屏", "26"), ("唤醒", "26"), ("截屏并拉取", None)):
+        for text, code in (("唤醒屏幕", "224"), ("息屏 / 电源", "26")):
             b = QPushButton(text)
             b.setObjectName("GhostButton")
-            if cmd:
-                b.clicked.connect(lambda _=False, c=cmd: self.key(c))
-            else:
-                b.clicked.connect(lambda: self.main.page("屏幕截取").capture())
+            b.clicked.connect(lambda _=False, c=code: self.key(c))
             arow.addWidget(b)
+        shot = QPushButton("截屏并拉取")
+        shot.setObjectName("GhostButton")
+        shot.clicked.connect(lambda: self.main.page("屏幕截取").capture())
+        arow.addWidget(shot)
         arow.addStretch(1)
         act_card.add_layout(arow)
-        root.addWidget(act_card)
+        slay.addWidget(act_card)
 
         inp_card = Card("文本输入")
         irow = QHBoxLayout()
@@ -3239,7 +3864,7 @@ class ControlPage(BasePage):
         irow.addWidget(self.text_input, 1)
         irow.addWidget(send)
         inp_card.add_layout(irow)
-        root.addWidget(inp_card)
+        slay.addWidget(inp_card)
 
         tap_card = Card("点击与滑动")
         trow = QHBoxLayout()
@@ -3270,14 +3895,22 @@ class ControlPage(BasePage):
         srow.addWidget(sl); srow.addWidget(self.dir_combo)
         srow.addWidget(sw); srow.addStretch(1)
         tap_card.add_layout(srow)
-        root.addWidget(tap_card)
-        root.addStretch(1)
+        slay.addWidget(tap_card)
+        slay.addStretch(1)
+        root.addWidget(side, 1)
 
-    def key(self, code):
+    def _arrow(self, grid, direction, code, row, col):
+        """方向键：四个按钮拼成十字，长按连发。"""
+        b = DpadButton(direction)
+        b.clicked.connect(lambda _=False, c=code: self.key(c, quiet=True))
+        grid.addWidget(b, row, col)
+
+    def key(self, code, quiet=False):
         if not self.require_device():
             return
         self.adb.shell(f"input keyevent {code}")
-        self.main.banner.show_msg(f"已发送按键：{code}", "ok", 2500)
+        if not quiet:
+            self.main.banner.show_msg(f"已发送按键：{code}", "ok", 2500)
 
     def send_text(self):
         if not self.require_device():
@@ -3930,15 +4563,26 @@ class MainWindow(QMainWindow):
         return Path(d) if d else app_dir()
 
     def render_name(self, tpl: str, ts: datetime.datetime) -> str:
+        """按模板生成文件名。
+
+        同时兼容「yyyyMMddHHmmss」与「YYYYMMDDHHmmss」两种写法：
+        大写 MM=月、小写 mm=分，DD/dd=日，HH/hh=时，SS/ss=秒。
+        """
         mapping = {
-            "yyyy": ts.strftime("%Y"), "yy": ts.strftime("%y"),
-            "MM": ts.strftime("%m"), "dd": ts.strftime("%d"),
-            "HH": ts.strftime("%H"), "mm": ts.strftime("%M"), "ss": ts.strftime("%S"),
+            "yyyy": ts.strftime("%Y"), "YYYY": ts.strftime("%Y"),
+            "yy": ts.strftime("%y"), "YY": ts.strftime("%y"),
+            "MM": ts.strftime("%m"),
+            "dd": ts.strftime("%d"), "DD": ts.strftime("%d"),
+            "HH": ts.strftime("%H"), "hh": ts.strftime("%H"),
+            "mm": ts.strftime("%M"),
+            "ss": ts.strftime("%S"), "SS": ts.strftime("%S"),
         }
+        # 长键优先匹配，避免 "yyyy" 被 "yy" 抢先
+        order = sorted(mapping, key=len, reverse=True)
         out, i = "", 0
         while i < len(tpl):
             matched = False
-            for k in sorted(mapping, key=len, reverse=True):
+            for k in order:
                 if tpl.startswith(k, i):
                     out += mapping[k]
                     i += len(k)
@@ -4205,6 +4849,14 @@ QPushButton#BigButton {
 QPushButton#BigButton:hover { background:#1D4ED8; }
 QPushButton#BigButton:disabled { background:#9BB8F3; }
 
+/* 遥控器十字方向键：按钮自绘，中心确定键为圆形 */
+QPushButton#DpadCenter {
+    background:#2563EB; border:none; border-radius:25px; color:#FFFFFF;
+    font-size:14px; font-weight:700;
+}
+QPushButton#DpadCenter:hover { background:#1D4ED8; }
+QPushButton#DpadCenter:pressed { background:#1A46BC; }
+
 QLabel#PreviewBox {
     background:#F7F9FC; border:1px dashed #C9D3E0; border-radius:8px; color:#9AA3AF; font-size:14px;
 }
@@ -4245,6 +4897,48 @@ def _bootstrap_fonts():
               "C:/Windows/Fonts/segoeui.ttf"):
         if Path(f).exists():
             QFontDatabase.addApplicationFont(f)
+
+
+def _check_record(adb, serial, say):
+    """录屏链路自检：唤醒屏幕 → 录制 6 秒 → 拉回本地 → 校验 MP4 索引。
+
+    走的是与界面完全相同的 AdbClient 代码路径（含中文路径中转拉取），
+    因此可以验证打包版的真实行为。
+    """
+    remote = "/sdcard/_adbtool_selftest.mp4"
+    out_dir = app_dir() / "output" / "selftest"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    local = out_dir / f"record_{datetime.datetime.now():%Y%m%d%H%M%S}.mp4"
+    say("    唤醒屏幕（Android 11+ 息屏时 screenrecord 会直接失败）")
+    adb.wake_screen(serial)
+    time.sleep(0.8)
+    caps = adb.screenrecord_caps(serial)
+    say(f"    能力探测：不限时={caps.get('unlimited')} webm={caps.get('webm')}")
+    cmd = ["shell", "screenrecord", "--bit-rate", "4000000",
+           "--time-limit", "6", remote]
+    proc = adb.spawn(cmd, serial)
+    t0 = time.time()
+    while proc.poll() is None and time.time() - t0 < 45:
+        time.sleep(0.3)
+    try:
+        out = proc.stdout.read().decode("utf-8", "replace")
+    except Exception:
+        out = ""
+    if out.strip():
+        say(f"    设备端输出：{out.strip()[:160]}")
+    rc, o, e = adb.pull(remote, str(local), timeout=180)
+    try:
+        adb.shell_on(serial, f"rm -f {remote}", timeout=20)
+    except Exception:
+        pass
+    if local.exists() and local.stat().st_size > 0:
+        blob = local.read_bytes()
+        good = b"ftyp" in blob[:64] and b"moov" in blob[-131072:]
+        say(f"    录像 {local.name}  {len(blob)} 字节  "
+            f"ftyp/moov={'通过' if good else '失败'}")
+        return good
+    say(f"    拉取失败：{(o + e).strip()[:160]}")
+    return False
 
 
 def cli_check(argv):
@@ -4302,6 +4996,12 @@ def cli_check(argv):
             out_dir.mkdir(parents=True, exist_ok=True)
             target_png = out_dir / f"{datetime.datetime.now():%Y%m%d%H%M%S}.png"
             data = b""
+            # 息屏 / 锁屏时 screencap 会失败，先唤醒再截
+            try:
+                adb.wake_screen(serial)
+            except Exception:
+                pass
+            time.sleep(0.6)
             try:
                 si = AdbClient._startupinfo()
                 proc = subprocess.Popen(
@@ -4323,12 +5023,24 @@ def cli_check(argv):
                 good = blob[:4] == b"\x89PNG" and len(blob) > 0
                 say(f"    截图 {target_png.name}  {len(blob)} 字节  PNG={blob[:4].hex()}  "
                     f"{'通过' if good else '失败'}")
+                if not good:
+                    hint = adb.screen_state_text(serial)
+                    if hint:
+                        say(f"    屏幕状态：{hint}")
                 ok_all = good
             else:
                 ok_all = False
                 say("!! 自检失败：截图未生成")
+                hint = adb.screen_state_text(serial)
+                if hint:
+                    say(f"    屏幕状态：{hint}")
     elif ok_all:
         say("[4] 未指定目标，跳过连接与截屏测试")
+
+    if serial and "--with-record" in argv:
+        # 录屏自检独立于截屏结果：锁屏状态下截屏可能失败，但录屏可正常工作
+        say("[6] 录屏链路")
+        ok_all = _check_record(adb, serial, say) and ok_all
 
     say("-" * 60)
     say("自检结论：" + ("全部通过" if ok_all else "存在失败项"))

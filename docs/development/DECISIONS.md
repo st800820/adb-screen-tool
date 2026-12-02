@@ -359,3 +359,73 @@ adb 往返，Root 检测更达 22 次，整页刷新常超时。
   + 状态标签挤在一行；侧栏底部改为 Logo 图形 + 版本；
 - **页面索引去硬编码**：新增 `MainWindow.page(name)` 按导航名取页面，
   `self.pages[3]` 之类全部消除——插页（本次新增屏幕录制）不会错位。
+
+## D-030　录屏失败三因定位：唤醒屏幕 / ASCII 中转拉取 / 精确进程匹配
+
+**日期**：2026-12-02　**状态**：已采纳
+
+用户反馈"录制两次，文件夹内都没有看到录像文件"。真机复现后确认是**三个独立缺陷叠加**：
+
+1. **Android 11+ 息屏/锁屏时 `screenrecord` 立即失败**
+   - 现象：`ERROR: INVALID_LAYER_STACK, please check your display state.`，返回码 218，
+     设备端只留 0 字节空文件；
+   - 对策：新增 `AdbClient.wake_screen()`（`input keyevent KEYCODE_WAKEUP` +
+     `wm dismiss-keyguard`），**开始录制前强制唤醒**；同一根因也影响 `screencap`，
+     故截屏失败时自动唤醒并重试一次。
+2. **adb 的 Windows 版在目标路径含非 ASCII 字符时拉取失败**
+   - 现象：`adb: error: cannot create file/directory 'E:/workboddy工作空间/...'`；
+   - 对策：`AdbClient.pull()` / `push()` 改为**先经纯 ASCII 暂存目录中转**
+     （`_ascii_stage_path()`，优先 `%LOCALAPPDATA%\ADBScreenTool\tmp`），
+     再由 Python `shutil.move` 搬运到最终位置；
+   - 附带收益：文件传输页的 push/download 一并修好（此前同样是中文路径必失败）。
+3. **停止录屏时进程名匹配过宽**
+   - 现象：`ps -A` 命中 `com.miui.screenrecorder`，`kill -INT` 报 `Operation not permitted`，
+     真正的 `screenrecord` 收不到中断信号 → 强杀 adb → MP4 缺 `moov`；
+   - 对策：进程名**精确等于** `screenrecord` 才取 PID。
+
+同时把"拉取失败即删设备端文件"改为**保留并提示**，避免数据彻底丢失；
+失败时把设备端原始错误回显到界面。
+
+## D-031　定时录制扩展为日期时间级 + 时长时:分:秒
+
+**日期**：2026-12-02　**状态**：已采纳
+
+- 新增 `DateTimePicker` 组件：只读输入框 + 「选择」按钮弹出 `DateTimeDialog`
+  （`QCalendarWidget` 日历网格 + `QTimeEdit` 时分秒 + `+1分钟/+10分钟/+1小时/+1天` 快捷键）。
+  选日历而非直接用 `QDateTimeEdit`，是因为日期与时间分开调节更直观，也便于多处复用。
+- 定时方式扩展为五档：立即 / 延迟 N 秒 / 每日 / 指定开始日期时间 / **开始+结束时段**。
+  统一用 1 秒心跳 `_tick_schedule()` 判定"到点开始"与"到点停止"，
+  `_armed`（待命）与 `_fired`（已触发）分离，避免触发开始后不再判定结束时刻。
+- 录制时长由单一秒数改为 `QTimeEdit`（时:分:秒），`00:00:00` = 手动停止。
+
+## D-032　设备信息卡片：行高按内容自适应 + 长内容前置
+
+**日期**：2026-12-02　**状态**：已采纳
+
+`QGridLayout` 对 `wordWrap` 标签的高度计算不可靠，导致长文本被裁。
+改为**显式测量**：`QFontMetrics.boundingRect()` 按实际列宽算出文本行数 →
+逐卡片计算所需高度 → `setFixedHeight()` → 网格整体放在 `QScrollArea` 内。
+排序规则：「设备类型」固定第一项（既有需求），其余按所需高度降序，
+于是**长内容落在首行且行高放大，短内容沉到末尾且行高压缩**。
+
+## D-033　远程控制改为遥控器式布局
+
+**日期**：2026-12-02　**状态**：已采纳
+
+- 左侧十字方向键 + 中心「确定」键，右侧 HOME / 返回 / 最近任务 / 电源 / 菜单 / 音量± / 静音；
+- 箭头用 **`QPainter` 自绘三角形**（`DpadButton`），不用 `◀ ▶` 字符 ——
+  Qt 离屏渲染字体库为空时这些符号显示为豆腐块；
+- 方向键 `setAutoRepeat(True)`（延迟 420ms / 间隔 160ms）实现**长按连发**；
+- `QPainterPath.arcTo` 在本机绘制出的单侧圆角轮廓不正确，改用
+  `addRoundedRect` 的独立圆角方块，稳妥且观感一致。
+
+## D-034　表格自定义排序必须落在单元格上
+
+**日期**：2026-12-02　**状态**：已采纳
+
+`QTableWidget` 的表头排序最终调用 `QTableModel::lessThan` → 单元格 `operator<`，
+**覆写 `QTableWidget.lessThan` 完全不生效**（实测排序方向反了）。
+因此改为自定义 `SortableItem(QTableWidgetItem)`，覆写 `__lt__`：
+带 `sort_key` 的单元格按 key 比较，其余退回文本比较。
+「卸载建议」列的 key：可安全卸载 0 / 谨慎卸载 1 / 不可卸载 2，
+点表头升序即可把可卸载的应用顶到最前。

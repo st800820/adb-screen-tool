@@ -13,7 +13,7 @@
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)]()
 [![Built with PySide6](https://img.shields.io/badge/UI-PySide6%20(Qt6)-41CD52.svg)]()
 [![ADB](https://img.shields.io/badge/adb-platform--tools%20bundled-3DDC84.svg)]()
-[![Version](https://img.shields.io/badge/version-v1.2.0-2563EB.svg)](releases)
+[![Version](https://img.shields.io/badge/version-v1.3.0-2563EB.svg)](releases)
 
 ---
 
@@ -31,8 +31,9 @@
 
 | 方式 | 说明 |
 |---|---|
-| [Releases v1.2.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.2.0) | `ADB_Screen_Tool.exe`（约 27 MB），**推荐** |
-| [Releases v1.1.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.1.0) | 新增屏幕录制与交互优化 |
+| [Releases v1.3.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.3.0) | `ADB_Screen_Tool.exe`（约 27 MB），**推荐**：录屏可用性修复 + 定时起止 + 遥控器布局 |
+| [Releases v1.2.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.2.0) | 新增屏幕录制模块 |
+| [Releases v1.1.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.1.0) | 交互优化与瘦身 |
 | [Releases v1.0.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.0.0) | 首个公开版本（约 39 MB） |
 | 源码自行打包 | 见下方[从源码构建](#从源码构建) |
 
@@ -53,14 +54,14 @@
 |---|---|
 | **连接** | Windows 风格**分段式 IP 输入**（`192` `168` 已预填，可改）、一键连接 5555、**Android 11+ 无线调试配对**（`adb pair`）、读取 USB 设备列表；**连接成功按钮变绿、失败变浅红**，断开按钮浅红警示 |
 | **屏幕截取** | 一键截屏、实时预览、连续连拍、保存目录可改、文件名 `yyyyMMddHHmmss.png`（精确到秒）、PNG/JPG 切换、复制到剪贴板、打开所在目录 |
-| **屏幕录制** | 设备端 `screenrecord` 录制：**输出格式**（MP4 / WebM）、**分辨率**、**码率**、**保存路径**、**文件名格式**、**定时启动**（立即 / 延迟 N 秒 / 每日 HH:MM）、**录制时长倒计时结束自动停止**；停止时向设备端进程发中断信号，保证 MP4 索引完整可直接播放；文件自动拉回本地 |
-| **应用管理** | APK 安装、批量安装、**指定目录推送后安装**、已安装列表（区分应用/系统包）、**包名用途分析**与**是否可安全卸载的建议**（红=不可卸载 / 黄=谨慎 / 绿=通常可安全）、启动/强停/提取 APK/卸载 |
+| **屏幕录制** | 设备端 `screenrecord` 录制：**输出格式**（MP4 / WebM）、**分辨率**、**码率**、**保存路径**、**文件名格式**、**定时起止**（立即 / 延迟 N 秒 / 每日 / **指定开始日期时间** / **开始+结束时段**）、**录制时长（时:分:秒）倒计时结束自动停止**；开始前自动唤醒屏幕；停止时向设备端进程发中断信号，保证 MP4 索引完整可直接播放；文件自动拉回本地（**兼容中文目录**） |
+| **应用管理** | APK 安装、批量安装、**指定目录推送后安装**、已安装列表（区分应用/系统包）、**包名用途分析**与**是否可安全卸载的建议**（红=不可卸载 / 黄=谨慎 / 绿=通常可安全）、**点击表头排序（点「卸载建议」把可安全卸载的排到最前）**、启动/强停/提取 APK/卸载 |
 | **文件传输** | 本地↔设备双向推送拉取、设备端目录浏览 |
-| **设备信息** | **固定 18 项**（设备类型置首）：设备类型/型号/名称/制造商/Android 版本/SDK/安全补丁/构建指纹/序列号/处理器/**CPU 核心数**/屏幕分辨率/内存/存储/电池/网络/运行时长/**Root 状态**（已 root / 疑似 root / 未 root + 判定依据）、一键导出诊断报告 |
+| **设备信息** | **固定 18 项**（设备类型置首）：设备类型/型号/名称/制造商/Android 版本/SDK/安全补丁/构建指纹/序列号/处理器/**CPU 核心数**/屏幕分辨率/内存/存储/电池/网络/运行时长/**Root 状态**（已 root / 疑似 root / 未 root + 判定依据）、**卡片行高随内容自适应（长内容置前并加高，短内容压缩，保证内容显示完整）**、一键导出诊断报告 |
 | **性能监控** | CPU / 内存 / 电池 / 网络速率实时曲线，**存储总量与占用情况**（总量/已用/可用/占用率），自绘 Sparkline，采样间隔可调，CSV 导出 |
-| **远程控制** | 按键映射、文本输入、点击 / 长按 / 滑动、息屏唤醒 |
+| **远程控制** | **遥控器式布局**：左侧**十字方向键**（自绘三角形箭头）+ 中心「确定」键，方向键**长按连发**；右侧 HOME / 返回 / 最近任务 / 电源 / 菜单 / 音量± / 静音；下方文本输入、点击 / 长按 / 滑动、唤醒息屏 |
 | **日志与终端** | logcat 实时抓取（可过滤、可导出）、自定义 shell 命令执行 |
-| **局域网扫描** | 独立模块：**分段式网段前缀输入**、并发探测网段 5555 端口，结果表格化（IP / 型号 / **硬件类型** / Android 版本 / 状态 / 操作），**一键连接**并自动切到该设备；按钮底色随在线状态变**绿/浅红** |
+| **局域网扫描** | 独立模块：**分段式网段前缀输入**、并发探测网段 5555 端口，结果表格化（IP / 型号 / **硬件类型** / Android 版本 / 状态 / 操作），**一键连接**并自动切到该设备；按钮底色随在线状态变**绿/浅红**；结果行高加大，操作列文字完整可见 |
 | **设置与关于** | 基本设置、**adb 环境自举**（内置 adb 自动就位，可选一键加入用户 PATH）、**关于**：品牌图标、作者、邮箱、版本号、使用说明、开源说明与免责声明 |
 
 <p align="center">
@@ -84,7 +85,9 @@
 2. 顶部输入框已预填 `192` `.` `168`，补齐后两段（端口默认 `5555`），点【连接】——**成功时连接按钮变绿**
 3. 左侧选【屏幕截取】→ 点【立即截屏】
 4. 截图默认存到 **exe 所在目录**，文件名如 `20261201201346.png`；点【浏览…】可改目录
-5. 需要录像就进【屏幕录制】：选格式与时长 →【开始录制】，倒计时结束自动停止并拉回本地
+5. 需要录像就进【屏幕录制】：选格式与时长（时:分:秒）→【开始录制】，倒计时结束自动停止并拉回本地
+   - 需要定时录制：把「定时录制」切到**指定开始与结束日期时间**，点【选择】用日历挑时间，结束时刻到达自动停止
+   - 录制失败多半是**设备锁屏或息屏**，程序已自动唤醒屏幕；仍失败请先解锁设备
 
 ### Android 11+ 无线调试配对
 
@@ -105,6 +108,13 @@
 
 **Q：录屏是怎么实现的？会不会录出坏文件？**
 调用设备自带的 `screenrecord`。停止时**不直接杀进程**，而是向设备端 screenrecord 发送中断信号，让它正常收尾并写出完整索引——否则 MP4 会缺少 `moov` 索引而无法播放。旧版 Android 单段上限 180 秒，超过时自动分段续录并按 `_part01`、`_part02` 命名。WebM 输出依赖设备支持，不支持时自动回退为 MP4。
+
+**Q：录屏没生成文件是什么原因？（v1.3.0 修复）**
+v1.2 有两个会导致「录制结束，未生成文件」的缺陷，v1.3.0 均已修复：
+1. **Android 11+ 息屏/锁屏时 `screenrecord` 会立即失败**（报 `INVALID_LAYER_STACK`，只留 0 字节空文件）。程序现在**开始录制前自动唤醒屏幕并解除锁屏**。
+2. **adb 的 Windows 版在目标路径含非 ASCII 字符时会报 `cannot create file/directory`**，中文目录下必然拉不回文件。程序现在**先拉到纯 ASCII 临时目录，再搬运到最终位置**，中文目录可正常保存。
+
+此外还修复了：停止录制时进程名必须精确等于 `screenrecord`（此前会误命中 `com.miui.screenrecorder` 导致 `Operation not permitted`）；拉取失败时**保留设备端文件**不再误删；失败时把设备端原始错误回显到界面上。
 
 **Q：exe 只有 27MB，为什么比完整 platform-tools 还小？**
 打包时排除了未使用的 Qt 模块（QtQuick / 3D / 多媒体 / Charts 等），并在 **spec 文件层**剔除了用不到的二进制：软件 OpenGL 兜底库（7.3MB）、Qt 网络栈与 OpenSSL（3.9MB）、重复的 VC 运行库、冷门图片格式等。整体从约 70MB 压到 27MB。adb 本体只占 3MB。
@@ -129,6 +139,10 @@ PyInstaller 单文件 exe 把内置文件解压到临时目录，**退出即删*
 
 **Q：有没有命令行自检？**
 有。`ADB_Screen_Tool.exe --check [ip[:port] | 序列号]` 会自检 adb 定位、连接与截屏链路，写出报告并返回退出码，便于批量验证。
+加 `--with-record` 会**额外自检录屏链路**（唤醒屏幕 → 录制 6 秒 → 拉回本地 → 校验 MP4 的 `ftyp`/`moov` 索引），录屏有问题时用它最快定位。
+
+**Q：截屏提示失败？**
+部分系统（如 MIUI）在**锁屏梦镜状态**下 `screencap` 会静默失败并产出 0 字节文件。此时程序会提示「设备处于锁屏状态，请先解锁」。程序已自动尝试唤醒屏幕，但带密码锁的设备仍需手动解锁。
 
 ## 从源码构建
 
@@ -180,7 +194,7 @@ python -m venv .venv
 
 ```
 adb-screen-tool/
-├─ src/adbtool.py          主源码（单文件 PySide6，约 4400 行）
+├─ src/adbtool.py          主源码（单文件 PySide6，约 5100 行）
 ├─ assets/
 │  ├─ app.ico              应用图标（多尺寸，≥128px 内嵌作者署名）
 │  ├─ app-logo.png         256px 品牌标识（标题栏 / 侧栏 / 关于页）
@@ -199,6 +213,7 @@ adb-screen-tool/
 - [x] v1.0 核心：连接 / 截屏 / 应用 / 文件 / 信息 / 性能 / 控制 / 日志
 - [x] v1.1 增强：Root 检测、硬件类型推断、存储占用指标、局域网扫描独立模块、品牌图标与关于页、**体积 39MB → 27MB**
 - [x] v1.2 增强：**屏幕录制模块**（格式/路径/命名/定时/时长倒计时）、**应用用途分析与卸载建议**、**设备信息扩至 18 项**、标题栏单行化、连接状态色反馈、网段前缀分段输入、**品牌 Logo 重制**
+- [x] v1.3 增强：**录屏可用性修复**（唤醒屏幕 / 中文路径拉取 / 精确进程匹配 / 失败保留远端文件）、**定时录制支持开始与结束日期时间**、**录制时长支持时分秒**、**设备信息卡片行高自适应**、**远程控制改为遥控器布局**、**应用列表点击排序**、**录屏链路命令行自检**
 - [ ] 应用权限授予与停用
 - [ ] 设备文件浏览器（删除 / 重命名）
 - [ ] GitHub Actions 自动打包与发版
@@ -222,10 +237,13 @@ remote control, logcat and LAN device discovery built in.
 - **No installation required.** No Python, no separate adb, no drivers — adb ships inside the exe.
 - **Screenshots** land next to the exe as `yyyyMMddHHmmss.png`; the directory is configurable.
 - **Screen recording** with output format, resolution, bit rate, save path, filename template,
-  scheduled start and a countdown that stops automatically; files are pulled back and stay playable.
+  a start/end date-time schedule and an H:M:S countdown that stops automatically;
+  files are pulled back (including into non-ASCII folders) and stay playable.
 - **Device insight**: 18 fields including root status with evidence, hardware type
   (phone / tablet / TV / set-top box), CPU cores, storage usage, CPU / memory / battery / network charts.
-- **App insight**: every package is annotated with its purpose and a safe-to-remove hint.
+- **App insight**: every package is annotated with its purpose and a safe-to-remove hint;
+  click any column header to sort — sorting by the advice column puts removable apps first.
+- **Remote control** laid out like a real remote: D-pad with auto-repeat, OK key and function keys.
 - **LAN discovery**: scan a subnet concurrently, see each device's model and hardware type, connect with one click.
 - **Works with old devices.** No `head`/`tail`/`awk`/`ifconfig` dependency — all parsing happens locally.
 - Verified on an **Android 4.4.2 TV box** and an **Android 14 phone**.
