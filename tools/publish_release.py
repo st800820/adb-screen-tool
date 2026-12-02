@@ -208,21 +208,39 @@ def main() -> None:
         else:
             raise
 
-    # 5) 创建 Release
-    _, rel = api("POST", f"{API}/releases", {
-        "tag_name": TAG,
-        "name": TAG,
-        "body": RELEASE_BODY,
-        "draft": False,
-        "prerelease": False,
-    })
+    # 5) 创建 Release（已存在则复用 —— 重跑发版必须幂等）
+    rel = None
+    try:
+        _, rel = api("GET", f"{API}/releases/tags/{TAG}")
+        print(f"[i] Release 已存在 id={rel['id']}，复用并更新说明")
+        api("PATCH", f"{API}/releases/{rel['id']}", {
+            "name": TAG,
+            "body": RELEASE_BODY,
+            "draft": False,
+            "prerelease": False,
+        })
+    except SystemExit:
+        pass
+    if rel is None:
+        _, rel = api("POST", f"{API}/releases", {
+            "tag_name": TAG,
+            "name": TAG,
+            "body": RELEASE_BODY,
+            "draft": False,
+            "prerelease": False,
+        })
+        print(f"[i] Release 已创建 id={rel['id']}")
     rid = rel["id"]
-    print(f"[i] Release 已创建 id={rid}")
 
-    # 6) 上传 exe 资产
+    # 6) 上传 exe 资产（同名资产先删除，避免 422）
     with open(EXE, "rb") as f:
         data = f.read()
     local_md5 = hashlib.md5(data).hexdigest()
+    _, existing = api("GET", f"{API}/releases/{rid}/assets")
+    for a in (existing or []):
+        if a.get("name") == "ADB_Screen_Tool.exe":
+            print(f"[i] 删除旧资产 id={a['id']}")
+            api("DELETE", f"{API}/releases/assets/{a['id']}")
     _, asset = api("POST", f"{UPLOAD}/{rid}/assets?name=ADB_Screen_Tool.exe",
                    raw=data, content_type="application/octet-stream")
     print(f"[i] 资产上传完成：{asset['browser_download_url']}")
