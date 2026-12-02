@@ -24,8 +24,11 @@ TAG = "v1.4.0"
 API = f"https://api.github.com/repos/{OWNER}/{REPO}"
 UPLOAD = f"https://uploads.github.com/repos/{OWNER}/{REPO}/releases"
 
-PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO_WORK = os.environ.get("PUBLISH_WORK", r"E:\workboddy工作空间\.cache\adb_repo")
+# 产物目录与发版工作副本通常不在同一处（工作副本只存源码，不存 exe），
+# 故 exe 路径独立可配，默认指向真实项目目录
+PROJECT = os.environ.get("PUBLISH_PROJECT",
+                         r"E:\workboddy工作空间\7.运行项目\ADB截屏")
 EXE = os.path.join(PROJECT, "output", "ADB_Screen_Tool.exe")
 
 # 相对路径 → 模式（100644 文本 / 100755 脚本）
