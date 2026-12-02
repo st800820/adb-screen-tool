@@ -13,7 +13,7 @@
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)]()
 [![Built with PySide6](https://img.shields.io/badge/UI-PySide6%20(Qt6)-41CD52.svg)]()
 [![ADB](https://img.shields.io/badge/adb-platform--tools%20bundled-3DDC84.svg)]()
-[![Version](https://img.shields.io/badge/version-v1.3.0-2563EB.svg)](releases)
+[![Version](https://img.shields.io/badge/version-v1.3.1-2563EB.svg)](releases)
 
 ---
 
@@ -24,14 +24,17 @@
 原来的需求只是一个 `.bat` 脚本：填 IP → `adb connect` → `screencap` → 拉图落盘。这个工具把它做成了一个完整的图形界面，并接入了 adb 能做的设备运维能力。
 
 <p align="center">
-  <img src="assets/screenshots/01-screen-capture.png" width="820" alt="屏幕截取">
+  <img src="assets/screenshots/01-screen-capture.png" width="860" alt="屏幕截取">
 </p>
+
+<p align="center"><sub>▲ 屏幕截取页：左侧【立即截屏】+ 连拍参数 + 保存目录 + 文件名规则，右侧实时预览与最近截图</sub></p>
 
 ## 下载
 
 | 方式 | 说明 |
 |---|---|
-| [Releases v1.3.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.3.0) | `ADB_Screen_Tool.exe`（约 27 MB），**推荐**：录屏可用性修复 + 定时起止 + 遥控器布局 |
+| [Releases v1.3.1](https://github.com/st800820/adb-screen-tool/releases/tag/v1.3.1) | `ADB_Screen_Tool.exe`（约 27 MB），**推荐**：界面配图说明 + 工程整理 |
+| [Releases v1.3.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.3.0) | 录屏可用性修复 + 定时起止 + 遥控器布局 |
 | [Releases v1.2.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.2.0) | 新增屏幕录制模块 |
 | [Releases v1.1.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.1.0) | 交互优化与瘦身 |
 | [Releases v1.0.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.0.0) | 首个公开版本（约 39 MB） |
@@ -64,20 +67,52 @@
 | **局域网扫描** | 独立模块：**分段式网段前缀输入**、并发探测网段 5555 端口，结果表格化（IP / 型号 / **硬件类型** / Android 版本 / 状态 / 操作），**一键连接**并自动切到该设备；按钮底色随在线状态变**绿/浅红**；结果行高加大，操作列文字完整可见 |
 | **设置与关于** | 基本设置、**adb 环境自举**（内置 adb 自动就位，可选一键加入用户 PATH）、**关于**：品牌图标、作者、邮箱、版本号、使用说明、开源说明与免责声明 |
 
-<p align="center">
-  <img src="assets/screenshots/02-screen-record.png" width="400" alt="屏幕录制">
-  <img src="assets/screenshots/03-app-manager.png" width="400" alt="应用管理">
-</p>
+---
+
+## 界面图解
+
+> 以下截图全部取自 **v1.3.0 正式发布版**（打包后的 exe 实际渲染），非设计稿。
+
+<table>
+<tr>
+  <td align="center" width="50%"><img src="assets/screenshots/02-screen-record.png" width="480" alt="屏幕录制"></td>
+  <td align="center" width="50%"><img src="assets/screenshots/03-app-manager.png" width="480" alt="应用管理"></td>
+</tr>
+<tr>
+  <td align="center"><b>屏幕录制</b><br><sub>格式 / 分辨率 / 码率 / 路径 / 命名 + 五档定时（立即·延迟·每日·指定开始·开始+结束）+ 时长时:分:秒倒计时自动停止</sub></td>
+  <td align="center"><b>应用管理</b><br><sub>APK 安装与批量安装，列表附<b>用途分析</b>与<b>卸载建议</b>（红不可卸 / 黄谨慎 / 绿可安全卸），点表头即可排序</sub></td>
+</tr>
+<tr>
+  <td align="center" width="50%"><img src="assets/screenshots/04-file-transfer.png" width="480" alt="文件传输"></td>
+  <td align="center" width="50%"><img src="assets/screenshots/05-device-info.png" width="480" alt="设备信息"></td>
+</tr>
+<tr>
+  <td align="center"><b>文件传输</b><br><sub>设备目录浏览 + 本地目录选择，「推送到设备 / 从设备拉取」双向搬运，自动兼容中文路径</sub></td>
+  <td align="center"><b>设备信息</b><br><sub>固定 <b>18 项</b>指标，<b>设备类型置首</b>；卡片行高随内容自适应，长内容加高置前、短内容压缩，保证显示完整</sub></td>
+</tr>
+<tr>
+  <td align="center" width="50%"><img src="assets/screenshots/06-performance.png" width="480" alt="性能监控"></td>
+  <td align="center" width="50%"><img src="assets/screenshots/07-remote-control.png" width="480" alt="远程控制"></td>
+</tr>
+<tr>
+  <td align="center"><b>性能监控</b><br><sub>CPU / 内存 / 电池 / 下行速率 / 存储五项实时指标 + 存储空间占用条 + 三条趋势曲线，可导出 CSV</sub></td>
+  <td align="center"><b>远程控制</b><br><sub>遥控器式布局：<b>十字方向键</b>（长按连发）+ 中心「确定」+ HOME / 返回 / 菜单等功能键区</sub></td>
+</tr>
+<tr>
+  <td align="center" width="50%"><img src="assets/screenshots/08-logs.png" width="480" alt="日志与终端"></td>
+  <td align="center" width="50%"><img src="assets/screenshots/09-lan-scan.png" width="480" alt="局域网扫描"></td>
+</tr>
+<tr>
+  <td align="center"><b>日志与终端</b><br><sub>logcat 实时抓取（支持关键字过滤、导出日志）+ 自定义 Shell 命令执行区</sub></td>
+  <td align="center"><b>局域网扫描</b><br><sub>分段式网段前缀输入，64 线程并发探测 5555 端口；结果表格含型号与硬件类型，一键连接</sub></td>
+</tr>
+</table>
 
 <p align="center">
-  <img src="assets/screenshots/05-device-info.png" width="400" alt="设备信息">
-  <img src="assets/screenshots/09-lan-scan.png" width="400" alt="局域网扫描">
+  <img src="assets/screenshots/10-settings.png" width="860" alt="设置与关于">
 </p>
 
-<p align="center">
-  <img src="assets/screenshots/06-performance.png" width="400" alt="性能监控">
-  <img src="assets/screenshots/10-settings.png" width="400" alt="设置与关于">
-</p>
+<p align="center"><sub>▲ 设置与关于页：基础设置、adb 环境自举（内置 adb 一键就位 / 加入用户 PATH）、版本与开源许可信息</sub></p>
 
 ## 快速上手
 
@@ -168,7 +203,7 @@ python -m venv .venv
 .venv/Scripts/python.exe build.py
 ```
 
-`build.py` 会自动生成 `.spec` 文件并调用 PyInstaller 完成打包，产物在 `dist/ADB_Screen_Tool.exe`。
+`build.py` 会自动生成 `.spec` 文件并调用 PyInstaller 完成打包，**产物直接落在 `output/ADB_Screen_Tool.exe`**（唯一交付目录，不再另建 `dist/` 副本）。
 
 > **为什么用 spec 而不是命令行参数？**
 > PyInstaller 只支持 `--exclude-module`（Python 模块级），要剔除**二进制**（`opengl32sw.dll`、`Qt6Network.dll`、OpenSSL 等）必须写 spec，
@@ -183,8 +218,8 @@ python -m venv .venv
 # 离屏渲染 10 张界面截图到 output/ui
 .venv/Scripts/python.exe src/adbtool.py --render output/ui
 
-# 真机自检
-.venv/Scripts/python.exe src/adbtool.py --check 192.168.1.100 5555
+# 真机自检（--with-record 连录屏链路一起验：唤醒屏幕 → 录制 6 秒 → 拉回 → 校验 MP4 索引）
+.venv/Scripts/python.exe src/adbtool.py --check 192.168.1.100 5555 --with-record
 
 # 重新生成品牌图标（需 Pillow）
 .venv/Scripts/python.exe assets/make_icon.py
@@ -203,8 +238,10 @@ adb-screen-tool/
 │  ├─ make_icon.py         图标生成脚本（需 Pillow）
 │  └─ screenshots/         界面截图（10 张）
 ├─ docs/                   需求梳理 / adb 能力清单 / UI 设计说明
+│  └─ development/          DECISIONS.md（技术决策）/ RISKS.md（风险台账）
+├─ tools/publish_release.py 发版脚本（Git Data API，绕开 git 传输层被代理阻断）
 ├─ temp/platform-tools/    打包用的 adb 源文件（Apache-2.0，见 .gitignore 说明）
-├─ dist/                   打包产物
+├─ output/                 打包产物 + 界面截图（ui/）
 └─ build.py                打包脚本
 ```
 
@@ -214,6 +251,7 @@ adb-screen-tool/
 - [x] v1.1 增强：Root 检测、硬件类型推断、存储占用指标、局域网扫描独立模块、品牌图标与关于页、**体积 39MB → 27MB**
 - [x] v1.2 增强：**屏幕录制模块**（格式/路径/命名/定时/时长倒计时）、**应用用途分析与卸载建议**、**设备信息扩至 18 项**、标题栏单行化、连接状态色反馈、网段前缀分段输入、**品牌 Logo 重制**
 - [x] v1.3 增强：**录屏可用性修复**（唤醒屏幕 / 中文路径拉取 / 精确进程匹配 / 失败保留远端文件）、**定时录制支持开始与结束日期时间**、**录制时长支持时分秒**、**设备信息卡片行高自适应**、**远程控制改为遥控器布局**、**应用列表点击排序**、**录屏链路命令行自检**
+- [x] v1.3.1 整理：工程空间清理（产物统一到 `output/`、发布脚本提升为 `tools/`）、**README 界面配图说明**（10 张截图逐张配功能解说）
 - [ ] 应用权限授予与停用
 - [ ] 设备文件浏览器（删除 / 重命名）
 - [ ] GitHub Actions 自动打包与发版
@@ -245,6 +283,7 @@ remote control, logcat and LAN device discovery built in.
   click any column header to sort — sorting by the advice column puts removable apps first.
 - **Remote control** laid out like a real remote: D-pad with auto-repeat, OK key and function keys.
 - **LAN discovery**: scan a subnet concurrently, see each device's model and hardware type, connect with one click.
+- **Screenshot gallery**: every module is documented with an annotated screenshot in the README.
 - **Works with old devices.** No `head`/`tail`/`awk`/`ifconfig` dependency — all parsing happens locally.
 - Verified on an **Android 4.4.2 TV box** and an **Android 14 phone**.
 - Single binary, **~27 MB** (unused Qt modules and binaries stripped at spec level).

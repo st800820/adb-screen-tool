@@ -10,6 +10,8 @@
 用法：
   python build.py
 
+产物： output/ADB_Screen_Tool.exe（唯一交付目录，不再另建 dist/ 副本）
+
 体积策略（相对 v1.0 的 39MB）：
   · 排除 26 个未使用的 PySide6 模块（Qml/Quick/3D/多媒体/网络…）
   · 剔除二进制层面的冗余组件：软件 OpenGL 兜底(opengl32sw 7.3MB)、
@@ -27,7 +29,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 SRC = ROOT / "src" / "adbtool.py"
 TOOLS = ROOT / "temp" / "platform-tools"
-DIST = ROOT / "dist"
+# 产物直接落在唯一交付目录 output/，避免再产生 dist/ 与 output/ 两份副本
+DIST = ROOT / "output"
 WORK = ROOT / "temp" / "build"
 SPEC_DIR = ROOT / "temp"
 SPEC = SPEC_DIR / "ADB_Screen_Tool.spec"
