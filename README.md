@@ -13,7 +13,7 @@
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)]()
 [![Built with PySide6](https://img.shields.io/badge/UI-PySide6%20(Qt6)-41CD52.svg)]()
 [![ADB](https://img.shields.io/badge/adb-platform--tools%20bundled-3DDC84.svg)]()
-[![Version](https://img.shields.io/badge/version-v1.4.0-2563EB.svg)](releases)
+[![Version](https://img.shields.io/badge/version-v1.5.0-2563EB.svg)](releases)
 
 ---
 
@@ -24,7 +24,7 @@
 原来的需求只是一个 `.bat` 脚本：填 IP → `adb connect` → `screencap` → 拉图落盘。这个工具把它做成了一个完整的图形界面，并接入了 adb 能做的设备运维能力。
 
 <p align="center">
-  <img src="assets/screenshots/01-screen-capture.png" width="860" alt="屏幕截取">
+  <img src="assets/screenshots/01_屏幕截取.png" width="860" alt="屏幕截取">
 </p>
 
 <p align="center"><sub>▲ 屏幕截取页：左侧【立即截屏】+ 连拍参数 + 保存目录 + 文件名规则，右侧实时预览与最近截图</sub></p>
@@ -33,7 +33,8 @@
 
 | 方式 | 说明 |
 |---|---|
-| [Releases v1.4.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.4.0) | `ADB_Screen_Tool.exe`（约 27 MB），**推荐**：**长录制不再碎片化**（设备能力自适应 + 多段自动无损合并） |
+| [Releases v1.5.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.5.0) | `ADB_Screen_Tool.exe`（约 25 MB），**推荐**：**界面重构 + 遥控器Pro / 诊断采集 / 安装冲突诊断 / 启动自动扫描** |
+| [Releases v1.4.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.4.0) | 长录制不再碎片化（设备能力自适应 + 多段自动无损合并） |
 | [Releases v1.3.1](https://github.com/st800820/adb-screen-tool/releases/tag/v1.3.1) | 界面配图说明 + 工程整理 |
 | [Releases v1.3.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.3.0) | 录屏可用性修复 + 定时起止 + 遥控器布局 |
 | [Releases v1.2.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.2.0) | 新增屏幕录制模块 |
@@ -56,64 +57,73 @@
 
 | 模块 | 能力 |
 |---|---|
-| **连接** | Windows 风格**分段式 IP 输入**（`192` `168` 已预填，可改）、一键连接 5555、**Android 11+ 无线调试配对**（`adb pair`）、读取 USB 设备列表；**连接成功按钮变绿、失败变浅红**，断开按钮浅红警示 |
+| **连接** | Windows 风格**分段式 IP 输入**（`192` `168` 已预填，可改）、一键连接 5555、**Android 11+ 无线调试配对**（`adb pair`）、读取 USB 设备列表；**启动后自动扫描当前网段并弹出设备选择框**（也可从历史设备中选择）；**连接成功按钮变绿、失败变浅红**，断开按钮浅红警示 |
 | **屏幕截取** | 一键截屏、实时预览、连续连拍、保存目录可改、文件名 `yyyyMMddHHmmss.png`（精确到秒）、PNG/JPG 切换、复制到剪贴板、打开所在目录 |
 | **屏幕录制** | 设备端 `screenrecord` 录制：**输出格式**（MP4 / WebM）、**分辨率**、**码率**、**保存路径**、**文件名格式**、**定时起止**（立即 / 延迟 N 秒 / 每日 / **指定开始日期时间** / **开始+结束时段**）、**录制时长（时:分:秒）倒计时结束自动停止**；**设备能力自适应**（新版 Android 单段可录 1800 秒且支持不限时长，旧系统自动分段）；**多段自动合并为一个完整文件**（无损重新封装，画质无损、体积不增，合并后自动清理分段）；开始前自动唤醒屏幕；停止时向设备端进程发中断信号，保证 MP4 索引完整可直接播放；文件自动拉回本地（**兼容中文目录**） |
-| **应用管理** | APK 安装、批量安装、**指定目录推送后安装**、已安装列表（区分应用/系统包）、**包名用途分析**与**是否可安全卸载的建议**（红=不可卸载 / 黄=谨慎 / 绿=通常可安全）、**点击表头排序（点「卸载建议」把可安全卸载的排到最前）**、启动/强停/提取 APK/卸载 |
+| **应用管理** | APK 安装、批量安装、**指定目录推送后安装**、**安装失败自动诊断**（签名冲突 / Provider 冲突 / 版本降级 / 空间不足 / APK 无效等，可二次确认后卸载冲突应用并重试）、已安装列表（区分应用/系统包）、**包名用途分析**与**是否可安全卸载的建议**（红=不可卸载 / 黄=谨慎 / 绿=通常可安全）、**点击表头排序（点「卸载建议」把可安全卸载的排到最前）**、启动/强停/提取 APK/卸载 |
 | **文件传输** | 本地↔设备双向推送拉取、设备端目录浏览 |
-| **设备信息** | **固定 18 项**（设备类型置首）：设备类型/型号/名称/制造商/Android 版本/SDK/安全补丁/构建指纹/序列号/处理器/**CPU 核心数**/屏幕分辨率/内存/存储/电池/网络/运行时长/**Root 状态**（已 root / 疑似 root / 未 root + 判定依据）、**卡片行高随内容自适应（长内容置前并加高，短内容压缩，保证内容显示完整）**、一键导出诊断报告 |
+| **设备信息** | **固定 18 项**（设备类型置首）：设备类型/型号/名称/制造商/Android 版本/SDK/安全补丁/构建指纹/序列号/处理器/**CPU 核心数**/屏幕分辨率/内存/存储/电池/网络/运行时长/**Root 状态**（已 root / 疑似 root / 未 root + 判定依据）、**卡片行高随内容自适应（长内容置前并加高，短内容压缩，保证内容显示完整）**、一键导出诊断报告；**新增结构化 JSON 导出，文件名自动取设备型号/名称** |
 | **性能监控** | CPU / 内存 / 电池 / 网络速率实时曲线，**存储总量与占用情况**（总量/已用/可用/占用率），自绘 Sparkline，采样间隔可调，CSV 导出 |
-| **远程控制** | **遥控器式布局**：左侧**十字方向键**（自绘三角形箭头）+ 中心「确定」键，方向键**长按连发**；右侧 HOME / 返回 / 最近任务 / 电源 / 菜单 / 音量± / 静音；下方文本输入、点击 / 长按 / 滑动、唤醒息屏 |
+| **远程控制** | **遥控器 Pro 式布局（页面内，不新开窗口）**：左侧**圆形遥控盘**（自绘四向 + 中心 OK，长按连发）；右侧功能键区（返回 / 主页 / 菜单 / 最近任务 / 音量± / 静音 / 电源）、**前台进程卡片**（包名 + Activity，可刷新 / 结束进程 / 清理数据 / 卸载 / 导出 APK）、**应用启动预设**（一键拉起 / 新增 / 删除）、文本推送、点击 / 长按 / 滑动 |
 | **日志与终端** | logcat 实时抓取（可过滤、可导出）、自定义 shell 命令执行 |
+| **诊断采集** | 独立会话目录：日志实时写入 `logcat.txt`（可选仅抓新日志）、**时间书签**、截图归档、**设备信息 JSON**、**一键打包 ZIP**；不内置网络抓包，保持单文件零依赖 |
 | **局域网扫描** | 独立模块：**分段式网段前缀输入**、并发探测网段 5555 端口，结果表格化（IP / 型号 / **硬件类型** / Android 版本 / 状态 / 操作），**一键连接**并自动切到该设备；按钮底色随在线状态变**绿/浅红**；结果行高加大，操作列文字完整可见 |
-| **设置与关于** | 基本设置、**adb 环境自举**（内置 adb 自动就位，可选一键加入用户 PATH）、**关于**：品牌图标、作者、邮箱、版本号、使用说明、开源说明与免责声明 |
+| **设置与关于** | 基本设置、**启动时自动扫描网段**开关、**adb 环境自举**（内置 adb 自动就位，可选一键加入用户 PATH）、**开发者工具**（端口转发、重启到系统 / Recovery / Bootloader、`adb root` / `unroot`，危险操作二次确认）、**关于**：品牌图标、作者、邮箱、版本号、使用说明、开源说明与免责声明 |
 
 ---
 
 ## 界面图解
 
-> 以下截图全部取自 **v1.3.x / v1.4.x 正式发布版**（由打包后的 exe 实际渲染），非设计稿。
+> 以下截图全部取自 **v1.5.0 正式发布版**（由打包后的 exe 实际渲染），非设计稿。
 
 <table>
 <tr>
-  <td align="center" width="50%"><img src="assets/screenshots/02-screen-record.png" width="480" alt="屏幕录制"></td>
-  <td align="center" width="50%"><img src="assets/screenshots/03-app-manager.png" width="480" alt="应用管理"></td>
+  <td align="center" width="50%"><img src="assets/screenshots/02_屏幕录制.png" width="480" alt="屏幕录制"></td>
+  <td align="center" width="50%"><img src="assets/screenshots/03_应用管理.png" width="480" alt="应用管理"></td>
 </tr>
 <tr>
-  <td align="center"><b>屏幕录制</b><br><sub>格式 / 分辨率 / 码率 / 路径 / 命名 + 五档定时（立即·延迟·每日·指定开始·开始+结束）+ 时长时:分:秒倒计时自动停止</sub></td>
-  <td align="center"><b>应用管理</b><br><sub>APK 安装与批量安装，列表附<b>用途分析</b>与<b>卸载建议</b>（红不可卸 / 黄谨慎 / 绿可安全卸），点表头即可排序</sub></td>
+  <td align="center"><b>屏幕录制</b><br><sub>格式 / 分辨率 / 码率 / 路径 / 命名 + 五档定时 + 时长时:分:秒倒计时自动停止</sub></td>
+  <td align="center"><b>应用管理</b><br><sub>APK 安装 / 批量安装 / 冲突诊断与卸载重试；列表附<b>用途分析</b>与<b>卸载建议</b>，点表头即可排序</sub></td>
 </tr>
 <tr>
-  <td align="center" width="50%"><img src="assets/screenshots/04-file-transfer.png" width="480" alt="文件传输"></td>
-  <td align="center" width="50%"><img src="assets/screenshots/05-device-info.png" width="480" alt="设备信息"></td>
+  <td align="center" width="50%"><img src="assets/screenshots/04_文件传输.png" width="480" alt="文件传输"></td>
+  <td align="center" width="50%"><img src="assets/screenshots/05_设备信息.png" width="480" alt="设备信息"></td>
 </tr>
 <tr>
-  <td align="center"><b>文件传输</b><br><sub>设备目录浏览 + 本地目录选择，「推送到设备 / 从设备拉取」双向搬运，自动兼容中文路径</sub></td>
-  <td align="center"><b>设备信息</b><br><sub>固定 <b>18 项</b>指标，<b>设备类型置首</b>；卡片行高随内容自适应，长内容加高置前、短内容压缩，保证显示完整</sub></td>
+  <td align="center"><b>文件传输</b><br><sub>设备目录浏览 + 本地目录选择，双向搬运，自动兼容中文路径</sub></td>
+  <td align="center"><b>设备信息</b><br><sub>固定 <b>18 项</b>指标；行高随内容自适应；<b>导出 JSON / 诊断报告，文件名自动取设备名</b></sub></td>
 </tr>
 <tr>
-  <td align="center" width="50%"><img src="assets/screenshots/06-performance.png" width="480" alt="性能监控"></td>
-  <td align="center" width="50%"><img src="assets/screenshots/07-remote-control.png" width="480" alt="远程控制"></td>
+  <td align="center" width="50%"><img src="assets/screenshots/06_性能监控.png" width="480" alt="性能监控"></td>
+  <td align="center" width="50%"><img src="assets/screenshots/07_远程控制.png" width="480" alt="远程控制"></td>
 </tr>
 <tr>
-  <td align="center"><b>性能监控</b><br><sub>CPU / 内存 / 电池 / 下行速率 / 存储五项实时指标 + 存储空间占用条 + 三条趋势曲线，可导出 CSV</sub></td>
-  <td align="center"><b>远程控制</b><br><sub>遥控器式布局：<b>十字方向键</b>（长按连发）+ 中心「确定」+ HOME / 返回 / 菜单等功能键区</sub></td>
+  <td align="center"><b>性能监控</b><br><sub>CPU / 内存 / 电池 / 下行速率 / 存储五项实时指标 + 趋势曲线，可导出 CSV</sub></td>
+  <td align="center"><b>远程控制</b><br><sub>圆形遥控盘 + 功能键；<b>前台进程卡片</b>与<b>应用启动预设</b>，不新开独立窗口</sub></td>
 </tr>
 <tr>
-  <td align="center" width="50%"><img src="assets/screenshots/08-logs.png" width="480" alt="日志与终端"></td>
-  <td align="center" width="50%"><img src="assets/screenshots/09-lan-scan.png" width="480" alt="局域网扫描"></td>
+  <td align="center" width="50%"><img src="assets/screenshots/08_日志与终端.png" width="480" alt="日志与终端"></td>
+  <td align="center" width="50%"><img src="assets/screenshots/09_诊断采集.png" width="480" alt="诊断采集"></td>
 </tr>
 <tr>
   <td align="center"><b>日志与终端</b><br><sub>logcat 实时抓取（支持关键字过滤、导出日志）+ 自定义 Shell 命令执行区</sub></td>
+  <td align="center"><b>诊断采集</b><br><sub>日志 + 时间书签 + 截图 + 设备信息 JSON，一键打包 ZIP</sub></td>
+</tr>
+<tr>
+  <td align="center" width="50%"><img src="assets/screenshots/10_局域网扫描.png" width="480" alt="局域网扫描"></td>
+  <td align="center" width="50%"><sub>启动时自动扫描当前网段，弹出设备选择框；<br>已连接设备、历史设备、扫描结果可直接进入。</sub></td>
+</tr>
+<tr>
   <td align="center"><b>局域网扫描</b><br><sub>分段式网段前缀输入，64 线程并发探测 5555 端口；结果表格含型号与硬件类型，一键连接</sub></td>
+  <td align="center"><sub>设备选择框示意（与首页启动流程一致）</sub></td>
 </tr>
 </table>
 
 <p align="center">
-  <img src="assets/screenshots/10-settings.png" width="860" alt="设置与关于">
+  <img src="assets/screenshots/11_设置与关于.png" width="860" alt="设置与关于">
 </p>
 
-<p align="center"><sub>▲ 设置与关于页：基础设置、adb 环境自举（内置 adb 一键就位 / 加入用户 PATH）、版本与开源许可信息</sub></p>
+<p align="center"><sub>▲ 设置与关于页：基础设置、启动自动扫描、adb 环境自举、端口转发 / 重启 / Root 开发者工具、版本与开源许可信息</sub></p>
 
 ## 快速上手
 
@@ -231,7 +241,7 @@ python -m venv .venv
 # 启动 GUI
 .venv/Scripts/python.exe src/adbtool.py
 
-# 离屏渲染 10 张界面截图到 output/ui
+# 离屏渲染 11 张界面截图到 output/ui
 .venv/Scripts/python.exe src/adbtool.py --render output/ui
 
 # 真机自检（--with-record 连录屏链路一起验：唤醒屏幕 → 录制 6 秒 → 拉回 → 校验 MP4 索引）
@@ -256,7 +266,7 @@ adb-screen-tool/
 │  ├─ app-logo-full.png    256px 标识 + 「涛声依旧」署名
 │  ├─ app-wordmark.png     横向组合标
 │  ├─ make_icon.py         图标生成脚本（需 Pillow）
-│  └─ screenshots/         界面截图（10 张）
+│  └─ screenshots/         界面截图（11 张）
 ├─ docs/                   需求梳理 / adb 能力清单 / UI 设计说明
 │  └─ development/          DECISIONS.md（技术决策）/ RISKS.md（风险台账）
 ├─ tools/publish_release.py 发版脚本（Git Data API，绕开 git 传输层被代理阻断）
@@ -273,6 +283,7 @@ adb-screen-tool/
 - [x] v1.3 增强：**录屏可用性修复**（唤醒屏幕 / 中文路径拉取 / 精确进程匹配 / 失败保留远端文件）、**定时录制支持开始与结束日期时间**、**录制时长支持时分秒**、**设备信息卡片行高自适应**、**远程控制改为遥控器布局**、**应用列表点击排序**、**录屏链路命令行自检**
 - [x] v1.3.1 整理：工程空间清理（产物统一到 `output/`、发布脚本提升为 `tools/`）、**README 界面配图说明**（10 张截图逐张配功能解说）
 - [x] v1.4 增强：**录屏设备能力自适应**（新版 Android 单段可录 1800 秒 / 不限时，长录制不产生碎片）、**多段自动无损合并为单文件**（remux，画质无损、体积不增，合并后自动清理分段）、**运行时报错自动降级适配真实单段上限**
+- [x] v1.5 增强：**界面重构**（线性图标、卡片化布局、统一配色）、**遥控器 Pro 式远程控制**（圆形遥控盘 + 前台进程 + 应用预设）、**APK 安装冲突诊断与卸载重试**、**语义化 ADB 错误**、**诊断采集页**、**设备信息 JSON 导出**、**启动自动扫描网段**、**端口转发 / 重启 / Root 开发者工具**
 - [ ] 应用权限授予与停用
 - [ ] 设备文件浏览器（删除 / 重命名）
 - [ ] GitHub Actions 自动打包与发版
@@ -301,13 +312,18 @@ remote control, logcat and LAN device discovery built in.
 - **Device insight**: 18 fields including root status with evidence, hardware type
   (phone / tablet / TV / set-top box), CPU cores, storage usage, CPU / memory / battery / network charts.
 - **App insight**: every package is annotated with its purpose and a safe-to-remove hint;
-  click any column header to sort — sorting by the advice column puts removable apps first.
-- **Remote control** laid out like a real remote: D-pad with auto-repeat, OK key and function keys.
+  click any column header to sort — sorting by the advice column puts removable apps first;
+  install failures are diagnosed (signature / provider / downgrade / storage) with an optional
+  uninstall-and-retry flow.
+- **Remote control** with a circular D-pad, auto-repeat, function keys, a **foreground app card**
+  (package / activity, stop, clear data, uninstall, export APK) and **launch presets**.
+- **Diagnostics session**: logcat + timestamp bookmarks + screenshots + device JSON, packaged as ZIP.
+- **Startup discovery** scans the local subnet and offers a device picker; a settings switch can disable it.
 - **LAN discovery**: scan a subnet concurrently, see each device's model and hardware type, connect with one click.
 - **Screenshot gallery**: every module is documented with an annotated screenshot in the README.
 - **Works with old devices.** No `head`/`tail`/`awk`/`ifconfig` dependency — all parsing happens locally.
 - Verified on an **Android 4.4.2 TV box** and an **Android 14 phone**.
-- Single binary, **~27 MB** (unused Qt modules and binaries stripped at spec level).
+- Single binary, **~25 MB** (unused Qt modules and binaries stripped at spec level).
 
 Download the ready-to-run binary from [Releases](https://github.com/st800820/adb-screen-tool/releases).
 Build from source with the instructions above.

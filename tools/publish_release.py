@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""发布 ADB Screen Tool v1.4.0 到 GitHub（走 REST API，绕开 git 传输层被代理阻断的问题）。
+"""发布 ADB Screen Tool v1.5.0 到 GitHub（走 REST API，绕开 git 传输层被代理阻断的问题）。
 
 流程：
   1. 从本地 Git 凭据管理器取出 github.com 的 PAT（只在内存中出现，不落盘、不入 argv）
@@ -20,7 +20,7 @@ import urllib.request
 
 OWNER = "st800820"
 REPO = "adb-screen-tool"
-TAG = "v1.4.0"
+TAG = "v1.5.0"
 API = f"https://api.github.com/repos/{OWNER}/{REPO}"
 UPLOAD = f"https://uploads.github.com/repos/{OWNER}/{REPO}/releases"
 
@@ -45,76 +45,79 @@ FILES = {
     "assets/app-logo-full.png": "100644",
     "assets/app-wordmark.png": "100644",
     "assets/make_icon.py": "100755",
-    "assets/screenshots/01-screen-capture.png": "100644",
-    "assets/screenshots/02-screen-record.png": "100644",
-    "assets/screenshots/03-app-manager.png": "100644",
-    "assets/screenshots/04-file-transfer.png": "100644",
-    "assets/screenshots/05-device-info.png": "100644",
-    "assets/screenshots/06-performance.png": "100644",
-    "assets/screenshots/07-remote-control.png": "100644",
-    "assets/screenshots/08-logs.png": "100644",
-    "assets/screenshots/09-lan-scan.png": "100644",
-    "assets/screenshots/10-settings.png": "100644",
+    "assets/screenshots/01_屏幕截取.png": "100644",
+    "assets/screenshots/02_屏幕录制.png": "100644",
+    "assets/screenshots/03_应用管理.png": "100644",
+    "assets/screenshots/04_文件传输.png": "100644",
+    "assets/screenshots/05_设备信息.png": "100644",
+    "assets/screenshots/06_性能监控.png": "100644",
+    "assets/screenshots/07_远程控制.png": "100644",
+    "assets/screenshots/08_日志与终端.png": "100644",
+    "assets/screenshots/09_诊断采集.png": "100644",
+    "assets/screenshots/10_局域网扫描.png": "100644",
+    "assets/screenshots/11_设置与关于.png": "100644",
     "tools/publish_release.py": "100755",
 }
-# 需要从仓库删除的旧文件（截图改名 + 旧名残留）
+# 需要从仓库删除的旧文件（v1.5 截图改为中文名，旧英文名移除）
 DELETES = (
-    # v1.2 已删除过这批旧命名截图，基线树中已不存在；
-    # 再次列入删除会返回 422 GitRPC::BadObjectState
+    "assets/screenshots/01-screen-capture.png",
+    "assets/screenshots/02-screen-record.png",
+    "assets/screenshots/03-app-manager.png",
+    "assets/screenshots/04-file-transfer.png",
+    "assets/screenshots/05-device-info.png",
+    "assets/screenshots/06-performance.png",
+    "assets/screenshots/07-remote-control.png",
+    "assets/screenshots/08-logs.png",
+    "assets/screenshots/09-lan-scan.png",
+    "assets/screenshots/10-settings.png",
 )
 
-RELEASE_BODY = """## v1.4.0
+RELEASE_BODY = """## v1.5.0
 
-**长录制不再碎片化**。录一段长时间视频，不再得到一堆 `_part01`、`_part02` 碎片。
+**界面重构 + 遥控器 Pro 式远程控制 + 诊断采集 + 安装冲突诊断**。
+继续保持**单文件、免安装、内置 adb**，打包体积约 **25 MB**。
 
-### 问题
+### 新增
 
-v1.3 的说明写的是「最长单段 180 秒，超过自动分段」。这个 180 秒是**写死的**，
-但实测两台真机后发现它并非普遍规律：
+- **遥控器 Pro 式远程控制（页面内，不新开窗口）**：圆形遥控盘（四向 + 中心 OK，长按连发）、
+  功能键区、**前台进程卡片**（包名 / Activity，刷新 / 结束进程 / 清理数据 / 卸载 / 导出 APK）、
+  **应用启动预设**（一键拉起 / 新增 / 删除）、文本推送、点击 / 长按 / 滑动。
+- **APK 安装冲突诊断**：自动识别签名冲突、Provider / Receiver 冲突、版本降级、空间不足、
+  APK 无效或受限；可二次确认后**卸载冲突应用并重试**。
+- **诊断采集页**：独立会话目录，日志实时写入 `logcat.txt`（可选仅抓新日志）、时间书签、
+  截图归档、设备信息 JSON，一键打包 ZIP。
+- **启动自动扫描网段**：启动后自动探测当前网段 5555 端口，弹出设备选择框；
+  同时列出已连接设备与历史设备，可一键进入或用 IP 直接连接（设置页可关闭）。
+- **设备信息导出增强**：除 txt 诊断报告外新增**结构化 JSON**，文件名自动使用设备型号/名称。
+- **开发者工具**：端口转发（添加 / 移除 / 列表）、重启到系统 / Recovery / Bootloader、
+  `adb root` / `unroot`，危险操作均二次确认。
 
-| 设备 | `screenrecord --help` 文案 | 实测单段上限 |
-|---|---|---|
-| Android 14 手机 | `Default 180. **Set to 0 to remove the time limit**` | **1800 秒可用**，且支持不限时长 |
-| Android 4.4 盒子 | `Default / **maximum is** 180.` | **硬限 180 秒**，超限直接报错退出 |
+### 改进
 
-也就是说，新版 Android 本来能一口气录很久，却被写死的 180 秒逼着无谓地切段。
-
-### 改进一：按设备能力自适应
-
-程序先读取设备端 `screenrecord --help` 判断单段上限：
-
-- **新版 Android**（文案含 `Set to 0 to remove the time limit`）→ 单段上限取 **1800 秒**，
-  长录制**基本不产生分段**，直接产出单个文件。
-- **旧版 Android**（文案含 `Default / maximum is 180.`）→ 维持 180 秒分段续录。
-- **兜底**：若帮助文案与实际实现不符（运行时报 `Time limit 200s outside acceptable range [1,180]`），
-  程序会从报错里解析出**真实上限**并自动降级适配、重试该段，**不中断录制**。
-
-### 改进二：多段自动合并
-
-若确实产生了多个分段（如旧系统长录制），录制结束后默认**自动合并为一个完整文件**：
-
-- **无损重新封装（remux）**——H.264 码流原样保留，只重建 MP4 的采样表，
-  **画质无损、速度极快（纯 I/O）、体积不增**；
-- 合并成功后**自动删除中间分段**，目录里只剩一个完整文件；
-- 合并失败时**保留全部分段**，绝不丢数据；
-- WebM 属 EBML 容器，暂不支持自动合并，会保留全部分段并给出提示。
-
-合并开关位于【屏幕录制】页的「录制结束后自动把多个分段合并为一个文件」，默认勾选。
+- **全局界面重构**：白色侧栏 + 线性图标、卡片化布局、统一配色与圆角、更清晰的层级与间距；
+  新增「诊断采集」导航项（共 11 个模块）。
+- **语义化 ADB 错误提示**：未授权、多设备、离线、连接超时、版本不兼容、路径不可写、
+  APK 安装失败等给出中文原因与处理建议，同时保留原始错误。
+- 设置页保存 adb 路径后，同步刷新所有页面的 adb 客户端，避免旧路径继续生效。
 
 ### 验证
 
-- 真机录 3 段（20 秒/段）→ 合并为单文件：源合计 **66.930s** → 合并 **66.930s**（差 0.000s）；
-  ffmpeg 独立复核 `Duration=00:01:06.93`、**完整解码 rc=0 无错误**；目录仅剩 1 个文件。
-- 能力探测单测：手机 `unlimited=True / max=1800 / hard_cap=False`；
-  盒子 `unlimited=False / max=180 / hard_cap=True`。
+- 打包版 `--render` 11 页全部正常渲染；`--check 192.168.76.77:5555` 截屏链路通过
+  （1,148,645 字节 PNG，魔数校验通过）。
+- 真机（Android 14 手机）验证：设备信息 18 项回填、JSON 导出、诊断采集日志/截图/设备信息、
+  前台进程读取、应用预设；诊断采集「仅抓新日志」时日志文件约 121 字节（此前历史日志会写入 21MB）。
+- 源码 `py_compile` 通过；打包产物 26,604,846 字节，SHA256
+  `a82ac857048cae7171e18f1ee699f32e3f0db0d5187dcdca9607e4c4e38098aa`。
 
-### 其他
+### 兼容与边界
 
-- 修正构建脚本的二进制剔除规则：OpenSSL 库文件名随 PySide6 版本变化
-  （`libcrypto-3-x64.dll` → `libcrypto-3.dll`），补齐匹配后体积回落至 **27MB 级别**。
+- 仍为 **Windows 64 位单文件 exe**，内置 adb，无需预装 Python / adb / 驱动。
+- 网络抓包（pcap）**不内置**：需要 Wireshark/Npcap 与管理员权限，与单文件免安装前提冲突。
+- Root / 重启 / 清数据 / 卸载等操作具有破坏性，界面均要求二次确认；请在自有设备上使用。
 
 > 本软件仅用于自有设备的运维与调试；使用者需自行确保操作符合所在组织的合规要求。
 """
+
 
 
 def get_token() -> str:
@@ -189,7 +192,7 @@ def main() -> None:
     # 3) 建树 + 提交
     _, tree = api("POST", f"{API}/git/trees", {"base_tree": base_tree, "tree": entries})
     _, new_commit = api("POST", f"{API}/git/commits", {
-        "message": "feat(v1.4.0): 录屏长时段不再碎片化 —— 设备能力自适应（新版 Android 单段可录 1800 秒/不限时长，旧系统自动分段）+ 多段自动无损合并为单文件（remux，画质无损、体积不增，合并后清理分段）+ 运行时报错自动降级适配真实单段上限",
+        "message": "feat(v1.5.0): 界面重构 + 遥控器Pro式远程控制（圆形遥控盘/前台进程/应用预设）+ APK安装冲突诊断与卸载重试 + 语义化ADB错误 + 诊断采集页 + 设备信息JSON导出 + 启动自动扫描网段 + 端口转发/重启/Root开发者工具",
         "tree": tree["sha"],
         "parents": [base_sha],
     })

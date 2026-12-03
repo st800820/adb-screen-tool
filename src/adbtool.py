@@ -22,6 +22,8 @@ ADB Screen Tool —— 开源的 ADB 截屏与设备运维工具（免安装单�
 import os
 import sys
 import json
+import math
+import re
 import time
 import shutil
 import socket
@@ -46,11 +48,11 @@ from PySide6.QtWidgets import (
     QTextEdit, QPlainTextEdit, QTextBrowser, QGroupBox, QFileDialog,
     QMessageBox, QScrollArea, QFrame, QSizePolicy, QSplitter, QTabWidget,
     QProgressBar, QDialog, QFormLayout, QRadioButton, QButtonGroup,
-    QAbstractSpinBox, QCalendarWidget, QTimeEdit, QDialogButtonBox,
+    QAbstractSpinBox, QCalendarWidget, QTimeEdit, QDialogButtonBox, QInputDialog,
 )
 
 APP_NAME = "ADB Screen Tool"
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.5.0"
 APP_AUTHOR = "涛声依旧"
 APP_EMAIL = "st800820@gmail.com"
 APP_REPO = "https://github.com/st800820/adb-screen-tool"
@@ -149,6 +151,11 @@ class Config:
         "rec_merge": True,         # 录制结束后自动合并多个分段
         "rec_start": "",           # 指定开始日期时间（ISO 格式），空 = 不启用
         "rec_end": "",             # 指定结束日期时间（ISO 格式），空 = 不启用
+        # 启动与设备记忆
+        "startup_scan": True,      # 启动后自动扫描当前网段并弹出设备选择
+        "known_devices": [],       # [{"serial": "...", "name": "...", "last": "..."}]
+        # 遥控器应用启动预设
+        "app_presets": [],         # [{"name": "...", "pkg": "..."}]
     }
 
     def __init__(self):
@@ -199,6 +206,159 @@ class Config:
 
 class AdbError(Exception):
     pass
+
+
+# ---------------------------------------------------------------- 通用助手
+
+def sanitize_filename(name: str, limit: int = 64) -> str:
+    """清理 Windows 文件名非法字符，空值回退 device。"""
+    s = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", (name or "").strip())
+    s = re.sub(r"\s+", " ", s).strip(" .")
+    return (s[:limit] or "device")
+
+
+def local_ip_prefix() -> str:
+    """推断本机所在网段的前三段；失败回退 192.168.1。"""
+    ip = ""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+        finally:
+            s.close()
+    except Exception:
+        try:
+            ip = socket.gethostbyname(socket.gethostname())
+        except Exception:
+            ip = ""
+    parts = [p for p in (ip or "").split(".") if p.isdigit()]
+    if len(parts) >= 3 and not ip.startswith("127."):
+        return ".".join(parts[:3])
+    return "192.168.1"
+
+
+def scan_subnet(prefix: str, port: int = 5555, timeout: float = 0.4,
+                workers: int = 64):
+    """并发探测网段内开放指定端口的主机，返回 IP 列表。"""
+    from concurrent.futures import ThreadPoolExecutor
+    hosts = [f"{prefix}.{i}" for i in range(1, 255)]
+
+    def probe(host):
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(timeout)
+        try:
+            s.connect((host, port))
+            return host
+        except Exception:
+            return None
+        finally:
+            s.close()
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return [h for h in pool.map(probe, hosts) if h]
+
+
+def explain_adb_error(text: str) -> dict:
+    """把 adb 原始错误翻译成「标题 / 说明 / 建议」。
+
+    只做语义归类，不吞掉原始错误；调用方仍应把原文放进「详情」。
+    """
+    raw = (text or "").strip()
+    low = raw.lower()
+    rules = (
+        (("unauthorized", "device unauthorized", "authoriz"),
+         "设备未授权调试", "设备尚未允许本机的 ADB 调试请求。",
+         "请在设备屏幕上点击「允许」，并勾选「一律允许使用这台计算机进行调试」。"),
+        (("more than one device", "multiple devices"),
+         "检测到多台设备", "当前 adb 同时连接了多台设备，命令无法确定目标。",
+         "请在上方「已连接设备」下拉框中选定一台，或断开多余设备。"),
+        (("offline",),
+         "设备离线", "设备在 adb 列表中，但当前不可操作。",
+         "重新插拔 USB 或重新执行 adb connect；仍失败请在设备端关闭再开启 USB 调试。"),
+        (("no devices/emulators found", "device not found", "not found"),
+         "未找到设备", "adb 没有发现可用设备。",
+         "检查 USB 数据线、设备端 USB 调试开关，以及 IP/端口是否填写正确。"),
+        (("cannot connect", "connection refused", "failed to connect",
+          "no route to host", "timed out", "timeout"),
+         "连接失败或超时", "本机无法与设备建立 ADB 连接。",
+         "确认设备与本机在同一网段、能 ping 通，且设备已开启网络调试（端口 5555）。"),
+        (("install_failed", "failure [install", "failed to install"),
+         "APK 安装失败", "设备包管理器拒绝了本次安装。",
+         "展开下方原始错误查看具体原因；常见为签名冲突、版本降级或空间不足。"),
+        (("adb server version", "client version", "adb server"),
+         "ADB 版本不兼容", "本机 adb 客户端与已运行的 adb server 版本不一致。",
+         "在设置页确认 adb 路径后重启 adb 服务，或结束占用 adb server 的其他程序。"),
+        (("cannot create file/directory", "no such file or directory",
+          "permission denied", "read-only file system"),
+         "文件路径不可写", "adb 在目标路径创建文件或目录失败。",
+         "检查目标目录是否存在、是否有写权限；中文路径请使用本工具内置的文件传输。"),
+        (("closed", "connection reset", "broken pipe"),
+         "连接已中断", "ADB 连接在操作过程中被关闭。",
+         "确认设备仍在线后重试；无线设备掉线时重新连接。"),
+    )
+    for keys, title, detail, hint in rules:
+        if any(k in low for k in keys):
+            return {"title": title, "detail": detail, "hint": hint, "raw": raw}
+    return {"title": "ADB 操作失败", "detail": "命令返回了错误。",
+            "hint": "请检查设备连接状态后重试；下方为原始错误信息。", "raw": raw}
+
+
+def diagnose_install_failure(text: str):
+    """解析 adb install 失败原因，返回诊断字典；无法识别返回 None。"""
+    raw = (text or "").strip()
+    low = raw.lower()
+    pkg = ""
+    m = re.search(r"Package\s+([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)", raw)
+    if m:
+        pkg = m.group(1)
+    if not pkg:
+        m = re.search(r"package:([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)", raw)
+        if m:
+            pkg = m.group(1)
+    if not pkg:
+        m = re.search(r"/data/app/(?:~~[^/]+/)?([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)",
+                      raw)
+        if m:
+            pkg = m.group(1)
+    rules = (
+        (("update_incompatible", "signatures do not match", "signature"),
+         "签名冲突", "设备上已安装同名应用，但签名与当前 APK 不一致，无法覆盖安装。",
+         "如确认要替换，可卸载设备上的旧版本后重试；卸载会清除该应用数据。"),
+        (("conflicting_provider",),
+         "Provider 冲突", "APK 声明的内容提供者与设备上已有应用冲突。",
+         "请卸载占用同一 Provider 的旧应用，或改用不同包名重新打包。"),
+        (("conflicting_receiver",),
+         "Receiver 冲突", "APK 声明的广播接收者与设备上已有应用冲突。",
+         "请卸载冲突应用后重试。"),
+        (("version_downgrade",),
+         "版本降级", "设备上已安装更高版本，当前 APK 版本更低，系统拒绝降级。",
+         "请使用不低于设备现有版本的 APK，或先卸载旧版本。"),
+        (("insufficient_storage",),
+         "存储空间不足", "设备可用空间不足，无法完成安装。",
+         "清理设备存储后重试。"),
+        (("invalid_apk", "parse_failed", "no_certificates", "test_only"),
+         "APK 无效或受限", "APK 解析失败、未签名，或标记为 test-only。",
+         "确认 APK 完整、已签名；test-only 包需使用 adb install -t。"),
+        (("user_restricted", "verification_failure", "not_allowed"),
+         "系统限制安装", "设备安全策略或厂商限制阻止了安装。",
+         "请在设备上允许「未知来源应用安装」，或关闭安装校验后重试。"),
+    )
+    for keys, title, detail, hint in rules:
+        if any(k in low for k in keys):
+            return {"title": title, "detail": detail, "hint": hint,
+                    "pkg": pkg, "raw": raw}
+    return None
+
+
+def device_name_from_props(props: dict, serial: str = "") -> str:
+    """从属性快照取一个适合做文件名的设备名。"""
+    for key in ("ro.product.model", "ro.product.device", "ro.product.name",
+                "ro.product.brand"):
+        val = (props or {}).get(key, "").strip()
+        if val:
+            return sanitize_filename(val)
+    return sanitize_filename(serial or "device")
 
 
 class AdbClient:
@@ -680,6 +840,64 @@ class AdbClient:
     def pm_install(self, remote_apk: str, extra=()):
         args = self._s(["shell", "pm", "install"] + list(extra) + [remote_apk])
         return self.run(args, timeout=600)
+
+    # ---------- 遥控器 / 开发者工具 ----------
+    @staticmethod
+    def _parse_component(line: str):
+        m = re.search(r"([A-Za-z0-9_.]+)/([A-Za-z0-9_.$]+)", line or "")
+        if not m:
+            return "", ""
+        pkg, act = m.group(1), m.group(2)
+        if act.startswith("."):
+            act = pkg + act
+        return pkg, act
+
+    def foreground_activity(self, serial: str = "") -> tuple:
+        """读取前台应用包名与 Activity（不依赖设备端 grep）。"""
+        target = serial or self.serial
+        pkg = act = ""
+        try:
+            text = self.shell_on(target, "dumpsys activity activities", timeout=20) if target \
+                else self.shell("dumpsys activity activities", timeout=20)
+        except Exception:
+            text = ""
+        for line in (text or "").splitlines():
+            if ("ResumedActivity" in line or "mResumedActivity" in line
+                    or "topResumedActivity" in line):
+                pkg, act = self._parse_component(line)
+                if pkg:
+                    break
+        if not pkg:
+            try:
+                win = self.shell_on(target, "dumpsys window windows", timeout=20) if target \
+                    else self.shell("dumpsys window windows", timeout=20)
+            except Exception:
+                win = ""
+            for line in (win or "").splitlines():
+                if "mCurrentFocus" in line or "mFocusedApp" in line:
+                    pkg, act = self._parse_component(line)
+                    if pkg:
+                        break
+        return pkg, act
+
+    def forward_list(self):
+        rc, out, err = self.run(self._s(["forward", "--list"]), timeout=15)
+        return rc, out, err
+
+    def forward_add(self, local_port: int, remote_port: int):
+        return self.run(self._s(["forward", f"tcp:{local_port}", f"tcp:{remote_port}"]),
+                        timeout=15)
+
+    def forward_remove(self, local_port: int):
+        return self.run(self._s(["forward", "--remove", f"tcp:{local_port}"]),
+                        timeout=15)
+
+    def reboot(self, mode: str = ""):
+        args = self._s(["reboot"] + ([mode] if mode else []))
+        return self.run(args, timeout=20)
+
+    def root_mode(self, enable: bool = True):
+        return self.run(self._s(["root" if enable else "unroot"]), timeout=30)
 
     def getprop(self, name: str) -> str:
         rc, out, _ = self.run(self._s(["shell", "getprop", name]), timeout=15)
@@ -2340,6 +2558,64 @@ class SortableItem(QTableWidgetItem):
         return self.text() < other.text()
 
 
+class InstallConflictDialog(QDialog):
+    """APK 安装冲突诊断：展示原因、建议与原始错误，可选择卸载后重试。"""
+
+    def __init__(self, parent, apk: str, diag: dict):
+        super().__init__(parent)
+        self.setWindowTitle("安装冲突诊断")
+        self.setMinimumWidth(560)
+        self.pkg = diag.get("pkg", "")
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 18, 20, 16)
+        root.setSpacing(10)
+
+        title = QLabel(f"<b style='font-size:15px'>{diag.get('title', '安装失败')}</b>")
+        root.addWidget(title)
+        root.addWidget(QLabel(f"安装包：{Path(apk).name}"))
+        detail = QLabel(diag.get("detail", ""))
+        detail.setWordWrap(True)
+        root.addWidget(detail)
+        hint = QLabel(f"建议：{diag.get('hint', '')}")
+        hint.setWordWrap(True)
+        hint.setObjectName("Hint")
+        root.addWidget(hint)
+
+        if self.pkg:
+            pkg_row = QHBoxLayout()
+            pkg_row.addWidget(QLabel("冲突包名："))
+            pkg_lbl = QLabel(self.pkg)
+            pkg_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            pkg_lbl.setObjectName("InfoValue")
+            pkg_row.addWidget(pkg_lbl, 1)
+            root.addLayout(pkg_row)
+        else:
+            warn = QLabel("未能从错误中自动识别冲突包名，请在「应用管理」列表中手动卸载旧版本后重试。")
+            warn.setWordWrap(True)
+            warn.setObjectName("Hint")
+            root.addWidget(warn)
+
+        raw = QTextEdit()
+        raw.setReadOnly(True)
+        raw.setObjectName("LogBox")
+        raw.setMaximumHeight(120)
+        raw.setPlainText(diag.get("raw", ""))
+        root.addWidget(raw)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel = QPushButton("取消")
+        cancel.setObjectName("GhostButton")
+        cancel.clicked.connect(self.reject)
+        btns.addWidget(cancel)
+        self.retry_btn = QPushButton("卸载冲突应用并重试")
+        self.retry_btn.setObjectName("DangerButton")
+        self.retry_btn.setEnabled(bool(self.pkg))
+        self.retry_btn.clicked.connect(self.accept)
+        btns.addWidget(self.retry_btn)
+        root.addLayout(btns)
+
+
 class AppPage(BasePage):
     def __init__(self, main):
         super().__init__(main)
@@ -2466,13 +2742,64 @@ class AppPage(BasePage):
 
         def done(results):
             self.main.set_busy(False)
+            failed = []
             for apk, ok, text in results:
                 self.log(f"{'成功' if ok else '失败'}：{Path(apk).name} — {text[:160]}")
                 if ok:
                     self.main.banner.show_msg(f"安装成功：{Path(apk).name}", "ok", 5000)
+                else:
+                    failed.append((apk, text))
+                    err = explain_adb_error(text)
+                    self.log(f"诊断：{err['title']} — {err['hint']}")
             self.refresh_list()
+            # 优先处理第一个可识别的安装冲突
+            for apk, text in failed:
+                if diagnose_install_failure(text):
+                    QTimer.singleShot(0, lambda a=apk, t=text: self._offer_conflict_retry(a, t))
+                    break
+            if failed and not any(diagnose_install_failure(t) for _, t in failed):
+                self.main.banner.show_msg(
+                    f"{len(failed)} 个 APK 安装失败，详见安装日志。", "err", 7000)
 
         self.worker(job, on_done=done, on_fail=lambda e: self.log(f"异常：{e}"))
+
+    def _offer_conflict_retry(self, apk: str, text: str):
+        """弹出冲突诊断；用户确认后卸载冲突包并重试安装。"""
+        diag = diagnose_install_failure(text)
+        if not diag:
+            return
+        dlg = InstallConflictDialog(self, apk, diag)
+        if dlg.exec() != QDialog.Accepted or not dlg.pkg:
+            return
+        pkg = dlg.pkg
+        if QMessageBox.warning(
+                self, "确认卸载并重试",
+                f"将卸载 {pkg} 并重新安装：\n{Path(apk).name}\n\n"
+                "卸载会删除该应用的本地数据，且不可恢复。确定继续？",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        self.main.set_busy(True, "卸载并重试…")
+        self.log(f"卸载冲突应用 {pkg} 后重试安装 …")
+
+        def job():
+            out = self.adb.shell(f"pm uninstall {pkg}")
+            rc, out2, err2 = self.adb.install(apk, extra=["-r", "-g"])
+            return (out or "").strip(), rc, (out2 + err2).strip()
+
+        def done(res):
+            uninstall_msg, rc, install_msg = res
+            self.main.set_busy(False)
+            self.log(f"卸载结果：{uninstall_msg[:120]}")
+            self.log(f"重试安装：{install_msg[:160]}")
+            ok = rc == 0 and "Success" in install_msg
+            self.main.banner.show_msg(
+                f"重试安装成功：{Path(apk).name}" if ok else f"重试仍失败：{install_msg[:120]}",
+                "ok" if ok else "err", 8000)
+            self.refresh_list()
+
+        self.worker(job, on_done=done,
+                    on_fail=lambda e: (self.main.set_busy(False),
+                                       self.log(f"重试异常：{e}")))
 
     def push_install(self):
         if not self.require_device():
@@ -2511,6 +2838,8 @@ class AppPage(BasePage):
                 ("推送安装成功" if ok else "推送安装失败") + f"　{text}",
                 "ok" if ok else "err", 8000)
             self.refresh_list()
+            if not ok and diagnose_install_failure(text):
+                QTimer.singleShot(0, lambda: self._offer_conflict_retry(apk, text))
 
         self.worker(job, on_done=done, on_fail=lambda e: self._pfail(e))
 
@@ -2719,7 +3048,8 @@ class FilePage(BasePage):
                     self.file_table.setItem(i, j, QTableWidgetItem(str(v)))
 
         self.worker(job, on_done=done,
-                    on_fail=lambda e: self.main.banner.show_msg(f"读取目录失败：{e}", "err"))
+                    on_fail=lambda e: self.main.banner.show_msg(
+                        f"读取目录失败：{explain_adb_error(str(e))['hint']}", "err"))
 
     def push_to_device(self):
         if not self.require_device():
@@ -2731,9 +3061,13 @@ class FilePage(BasePage):
         self.main.set_busy(True, "推送中…")
         rc, out, err = self.adb.push(src[0], remote, timeout=600)
         self.main.set_busy(False)
-        self.main.banner.show_msg(
-            f"推送完成：{remote}" if rc == 0 else f"推送失败：{(err or out)[:160]}",
-            "ok" if rc == 0 else "err", 7000)
+        if rc == 0:
+            self.main.banner.show_msg(f"推送完成：{remote}", "ok", 7000)
+        else:
+            info = explain_adb_error(err or out)
+            self.main.banner.show_msg(
+                f"推送失败：{info['title']} — {info['hint']}（{(err or out)[:80]}）",
+                "err", 9000)
 
     def pull_from_device(self):
         if not self.require_device():
@@ -2743,9 +3077,13 @@ class FilePage(BasePage):
         self.main.set_busy(True, "拉取中…")
         rc, out, err = self.adb.pull(remote, local, timeout=600)
         self.main.set_busy(False)
-        self.main.banner.show_msg(
-            f"拉取完成 → {local}" if rc == 0 else f"拉取失败：{(err or out)[:160]}",
-            "ok" if rc == 0 else "err", 7000)
+        if rc == 0:
+            self.main.banner.show_msg(f"拉取完成 → {local}", "ok", 7000)
+        else:
+            info = explain_adb_error(err or out)
+            self.main.banner.show_msg(
+                f"拉取失败：{info['title']} — {info['hint']}（{(err or out)[:80]}）",
+                "err", 9000)
 
 
 # ---------------------------------------------------------------- 设备信息页
@@ -2792,10 +3130,14 @@ class InfoPage(BasePage):
         eb = QPushButton("导出诊断报告")
         eb.setObjectName("GhostButton")
         eb.clicked.connect(self.export_report)
+        jb = QPushButton("导出 JSON")
+        jb.setObjectName("SoftButton")
+        jb.clicked.connect(self.export_json)
         bar.addWidget(rb)
         bar.addWidget(cb)
-        bar.addWidget(eb)
         bar.addStretch(1)
+        bar.addWidget(jb)
+        bar.addWidget(eb)
         root.addLayout(bar)
 
         # 卡片放在滚动区里：行高放大后总高度可能超出窗口
@@ -2813,6 +3155,8 @@ class InfoPage(BasePage):
 
         self.fields = {}
         self.cards = {}
+        self._last_props = {}
+        self._device_name = sanitize_filename(self.main.serial or "device")
         self._build_cards()
         self._relayout_timer = QTimer(self)
         self._relayout_timer.setSingleShot(True)
@@ -2909,9 +3253,12 @@ class InfoPage(BasePage):
                 data["Root 状态"] = f"{verdict}　（{evidence}）"
             except Exception as exc:
                 data["Root 状态"] = f"检测失败：{exc}"
-            return data
+            return data, props
 
-        def done(data):
+        def done(res):
+            data, props = res
+            self._last_props = props
+            self._device_name = device_name_from_props(props, self.main.serial)
             for k, v in data.items():
                 if k in self.fields:
                     self.fields[k].setText(v)
@@ -3011,17 +3358,52 @@ class InfoPage(BasePage):
         QApplication.clipboard().setText(text)
         self.main.banner.show_msg("设备信息已复制到剪贴板", "ok", 4000)
 
+    def _export_stem(self):
+        name = self._device_name or sanitize_filename(self.main.serial or "device")
+        return f"{name}_信息_{datetime.datetime.now():%Y%m%d_%H%M%S}"
+
     def export_report(self):
         if not self.require_device():
             return
         path, _ = QFileDialog.getSaveFileName(
-            self, "导出诊断报告", str(app_dir() / f"device_report_{datetime.datetime.now():%Y%m%d_%H%M%S}.txt"),
+            self, "导出诊断报告", str(app_dir() / f"{self._export_stem()}.txt"),
             "文本文件 (*.txt)")
         if not path:
             return
-        text = "\n".join(f"{k}：{v.text()}" for k, v in self.fields.items())
-        Path(path).write_text(text, encoding="utf-8")
+        lines = [
+            f"{APP_NAME} v{APP_VERSION} 设备信息",
+            f"导出时间：{datetime.datetime.now():%Y-%m-%d %H:%M:%S}",
+            f"设备序列号：{self.main.serial}",
+            "",
+        ]
+        lines += [f"{k}：{v.text()}" for k, v in self.fields.items()]
+        Path(path).write_text("\n".join(lines), encoding="utf-8")
         self.main.banner.show_msg(f"报告已导出：{path}", "ok", 5000)
+
+    def export_json(self):
+        """结构化 JSON：便于归档、比对与后续脚本处理。"""
+        if not self.require_device():
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出设备信息 JSON", str(app_dir() / f"{self._export_stem()}.json"),
+            "JSON 文件 (*.json)")
+        if not path:
+            return
+        payload = {
+            "app": APP_NAME,
+            "version": APP_VERSION,
+            "exported_at": datetime.datetime.now().isoformat(timespec="seconds"),
+            "serial": self.main.serial,
+            "device_name": self._device_name,
+            "fields": {k: v.text() for k, v in self.fields.items()},
+            "raw_props": self._last_props or {},
+        }
+        try:
+            Path(path).write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            self.main.banner.show_msg(f"JSON 已导出：{path}", "ok", 5000)
+        except Exception as exc:
+            self.main.banner.show_msg(f"JSON 导出失败：{exc}", "err", 6000)
 
 
 # ---------------------------------------------------------------- 设备探测
@@ -3622,6 +4004,7 @@ class ScanPage(BasePage):
                 self.main._update_device_chip()
                 self.main.banner.show_msg(f"已连接 {tgt}，可继续使用左侧各功能页。", "ok", 8000)
                 self.main.refresh_devices()
+                self.main._remember_device(tgt, tgt)
                 self.main.page("设备信息").refresh()
                 # 对应行的「连接」按钮转绿，标识已连接状态
                 for r, (btn, target) in self._row_buttons.items():
@@ -3629,7 +4012,9 @@ class ScanPage(BasePage):
             else:
                 self.main._conn_state = "err"
                 self.main._apply_conn_style()
-                self.main.banner.show_msg(f"连接失败：{msg}", "err", 8000)
+                err = explain_adb_error(msg)
+                self.main.banner.show_msg(
+                    f"连接失败：{err['title']} — {err['hint']}", "err", 8000)
                 self.refresh_states()
 
         self.worker(job, on_done=done,
@@ -3895,6 +4280,139 @@ class PerfPage(BasePage):
 
 # ---------------------------------------------------------------- 远程控制页
 
+class RoundRemote(QWidget):
+    """圆形遥控盘：四向 + 中心 OK，支持点击与长按连发。
+
+    以 QPainter 自绘，避免依赖字体符号；视觉上更接近真实遥控器。
+    """
+
+    key_pressed = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(300, 300)
+        self.setCursor(Qt.PointingHandCursor)
+        self._hover = ""
+        self._pressed = ""
+        self._timer = QTimer(self)
+        self._timer.setInterval(150)
+        self._timer.timeout.connect(self._repeat)
+        self._armed = False
+
+    def _hit(self, pos) -> str:
+        cx, cy = self.width() / 2, self.height() / 2
+        dx, dy = pos.x() - cx, pos.y() - cy
+        dist = math.hypot(dx, dy)
+        if dist <= 48:
+            return "OK"
+        if dist > 138:
+            return ""
+        ang = math.degrees(math.atan2(dy, dx))
+        if -135 <= ang < -45:
+            return "UP"
+        if -45 <= ang < 45:
+            return "RIGHT"
+        if 45 <= ang < 135:
+            return "DOWN"
+        return "LEFT"
+
+    def mousePressEvent(self, e):
+        hit = self._hit(e.position())
+        if not hit:
+            return
+        self._pressed = hit
+        self._hover = hit
+        self._armed = hit != "OK"
+        self.key_pressed.emit({"UP": "DPAD_UP", "DOWN": "DPAD_DOWN",
+                               "LEFT": "DPAD_LEFT", "RIGHT": "DPAD_RIGHT",
+                               "OK": "ENTER"}[hit])
+        if self._armed:
+            self._timer.start(420)
+        self.update()
+
+    def mouseMoveEvent(self, e):
+        hit = self._hit(e.position())
+        if hit != self._hover:
+            self._hover = hit
+            self.update()
+
+    def mouseReleaseEvent(self, _e):
+        self._pressed = ""
+        self._armed = False
+        self._timer.stop()
+        self.update()
+
+    def leaveEvent(self, _e):
+        self._hover = ""
+        self.update()
+
+    def _repeat(self):
+        if not self._armed or not self._pressed:
+            self._timer.stop()
+            return
+        self._timer.setInterval(150)
+        self.key_pressed.emit({"UP": "DPAD_UP", "DOWN": "DPAD_DOWN",
+                               "LEFT": "DPAD_LEFT", "RIGHT": "DPAD_RIGHT"}[self._pressed])
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w = self.width()
+        cx = cy = w / 2
+
+        # 外圈：浅灰底盘 + 白色内盘
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#E8EDF4"))
+        p.drawEllipse(QRectF(2, 2, w - 4, w - 4))
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawEllipse(QRectF(18, 18, w - 36, w - 36))
+        p.setPen(QPen(QColor("#DCE3EC"), 1))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QRectF(18, 18, w - 36, w - 36))
+
+        dirs = (
+            ("UP", -90, "上"), ("RIGHT", 0, "右"),
+            ("DOWN", 90, "下"), ("LEFT", 180, "左"),
+        )
+        for name, ang, _label in dirs:
+            rad = math.radians(ang)
+            bx = cx + math.cos(rad) * 88
+            by = cy + math.sin(rad) * 88
+            active = self._pressed == name or (not self._pressed and self._hover == name)
+            bg = QColor("#DBEAFE") if active else QColor("#F4F7FB")
+            p.setPen(QPen(QColor("#D5E0EF"), 1))
+            p.setBrush(bg)
+            p.drawEllipse(QPointF(bx, by), 34, 34)
+
+            # 三角形箭头
+            s = 10
+            if name == "UP":
+                tri = [QPointF(bx, by - s), QPointF(bx - s, by + s * .8),
+                       QPointF(bx + s, by + s * .8)]
+            elif name == "DOWN":
+                tri = [QPointF(bx, by + s), QPointF(bx - s, by - s * .8),
+                       QPointF(bx + s, by - s * .8)]
+            elif name == "LEFT":
+                tri = [QPointF(bx - s, by), QPointF(bx + s * .8, by - s),
+                       QPointF(bx + s * .8, by + s)]
+            else:
+                tri = [QPointF(bx + s, by), QPointF(bx - s * .8, by - s),
+                       QPointF(bx - s * .8, by + s)]
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#2563EB"))
+            p.drawPolygon(QPolygonF(tri))
+
+        # 中心 OK
+        ok_active = self._pressed == "OK" or self._hover == "OK"
+        p.setBrush(QColor("#1D4ED8") if ok_active else QColor("#2563EB"))
+        p.setPen(Qt.NoPen)
+        p.drawEllipse(QPointF(cx, cy), 46, 46)
+        p.setPen(QColor("#FFFFFF"))
+        f = QFont("Microsoft YaHei UI", 12, QFont.Bold)
+        p.setFont(f)
+        p.drawText(QRectF(cx - 46, cy - 46, 92, 92), Qt.AlignCenter, "OK")
+
+
 class DpadButton(QPushButton):
     """遥控器方向键：用 QPainter 自绘三角形箭头。
 
@@ -3948,12 +4466,17 @@ class DpadButton(QPushButton):
 
 
 class ControlPage(BasePage):
-    """远程控制：遥控器式布局。
+    """远程控制：圆形遥控盘 + 前台进程联动 + 应用启动预设。
 
-    左侧是十字方向键（D-pad）+ 中心确定键，右侧是 HOME / 返回 / 最近任务 /
-    电源 / 菜单 / 音量等功能键；方向键支持长按连发。
-    下方保留常用操作、文本输入、点击与滑动。
+    布局参考成熟遥控器应用：左侧大圆盘（四向 + OK，长按连发），右侧集中
+    「前台进程 / 应用预设 / 文本推送 / 点击滑动」，不新开独立窗口。
     """
+
+    KEYS = (
+        ("返回", "BACK"), ("主页", "HOME"), ("菜单", "MENU"), ("最近任务", "APP_SWITCH"),
+        ("音量 +", "VOLUME_UP"), ("音量 −", "VOLUME_DOWN"),
+        ("静音", "VOLUME_MUTE"), ("电源", "POWER"),
+    )
 
     def __init__(self, main):
         super().__init__(main)
@@ -3961,134 +4484,203 @@ class ControlPage(BasePage):
         root.setContentsMargins(16, 16, 16, 16)
         root.setSpacing(14)
 
-        # ================= 左：遥控器 =================
+        # ================= 左：遥控盘 =================
         remote = Card("遥控器")
+        remote.setFixedWidth(366)
         rlay = QVBoxLayout()
-        rlay.setSpacing(16)
+        rlay.setSpacing(12)
 
         top = QHBoxLayout()
-        top.setSpacing(22)
-
-        # --- 十字方向键 ---
-        dpad = QGridLayout()
-        dpad.setSpacing(3)
-        self._arrow(dpad, "up", "DPAD_UP", 0, 1)
-        self._arrow(dpad, "left", "DPAD_LEFT", 1, 0)
-        self._arrow(dpad, "right", "DPAD_RIGHT", 1, 2)
-        self._arrow(dpad, "down", "DPAD_DOWN", 2, 1)
-        ok_btn = QPushButton("确定")
-        ok_btn.setObjectName("DpadCenter")
-        ok_btn.setFixedSize(50, 50)
-        ok_btn.setCursor(Qt.PointingHandCursor)
-        ok_btn.clicked.connect(lambda: self.key("ENTER"))
-        ok_wrap = QWidget()
-        ok_lay = QVBoxLayout(ok_wrap)
-        ok_lay.setContentsMargins(6, 6, 6, 6)
-        ok_lay.addWidget(ok_btn, 0, Qt.AlignCenter)
-        dpad.addWidget(ok_wrap, 1, 1)
-        top.addLayout(dpad)
-        top.addStretch(1)
-
-        # --- 功能键 ---
-        fn = QGridLayout()
-        fn.setSpacing(8)
-        func_keys = [
-            ("HOME", "HOME"), ("返回", "BACK"),
-            ("最近任务", "APP_SWITCH"), ("电源", "POWER"),
-            ("菜单", "MENU"), ("音量 +", "VOLUME_UP"),
-            ("音量 −", "VOLUME_DOWN"), ("静音", "VOLUME_MUTE"),
-        ]
-        for i, (text, code) in enumerate(func_keys):
-            b = QPushButton(text)
-            b.setObjectName("GhostButton")
-            b.setMinimumHeight(40)
-            b.setMinimumWidth(108)
-            b.setCursor(Qt.PointingHandCursor)
-            b.clicked.connect(lambda _=False, c=code: self.key(c))
-            fn.addWidget(b, i // 2, i % 2)
-        top.addLayout(fn)
+        tip = QLabel("方向键长按连发 · 中心 OK 确认")
+        tip.setObjectName("Hint")
+        top.addWidget(tip)
         top.addStretch(1)
         rlay.addLayout(top)
 
-        hint = QLabel("方向键支持长按连续发送；「确定」相当于遥控器 OK 键。")
+        self.pad = RoundRemote()
+        self.pad.key_pressed.connect(lambda c: self.key(c, quiet=True))
+        pad_row = QHBoxLayout()
+        pad_row.addStretch(1)
+        pad_row.addWidget(self.pad)
+        pad_row.addStretch(1)
+        rlay.addLayout(pad_row)
+
+        fn = QGridLayout()
+        fn.setSpacing(8)
+        for i, (text, code) in enumerate(self.KEYS):
+            b = QPushButton(text)
+            b.setObjectName("SoftButton")
+            b.setMinimumHeight(38)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, c=code: self.key(c))
+            fn.addWidget(b, i // 4, i % 4)
+        rlay.addLayout(fn)
+
+        hint = QLabel("提示：部分电视/盒子对「电源」键需要红外或厂商协议支持，"
+                      "ADB 按键在部分机型上可能无效。")
         hint.setObjectName("Hint")
         hint.setWordWrap(True)
         rlay.addWidget(hint)
+        rlay.addStretch(1)
         remote.add_layout(rlay)
         root.addWidget(remote)
 
-        # ================= 右：辅助操作 =================
-        side = QWidget()
-        slay = QVBoxLayout(side)
-        slay.setContentsMargins(0, 0, 0, 0)
-        slay.setSpacing(14)
+        # ================= 右：滚动卡片区 =================
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        holder = QWidget()
+        self._side = QVBoxLayout(holder)
+        self._side.setContentsMargins(0, 0, 0, 0)
+        self._side.setSpacing(14)
 
-        act_card = Card("常用操作")
-        arow = QHBoxLayout()
-        for text, code in (("唤醒屏幕", "224"), ("息屏 / 电源", "26")):
+        # ---- 前台进程 ----
+        fg = Card("前台进程")
+        fg_top = QHBoxLayout()
+        fg_top.addWidget(self._field_label("进程"))
+        self.fg_pkg = QLabel("—")
+        self.fg_pkg.setObjectName("InfoValue")
+        self.fg_pkg.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        fg_top.addWidget(self.fg_pkg, 1)
+        self.btn_fg = QPushButton("刷新")
+        self.btn_fg.setObjectName("GhostButton")
+        self.btn_fg.clicked.connect(self.refresh_foreground)
+        fg_top.addWidget(self.btn_fg)
+        fg.add_layout(fg_top)
+
+        act_row = QHBoxLayout()
+        act_row.addWidget(self._field_label("Activity"))
+        self.fg_act = QLabel("—")
+        self.fg_act.setObjectName("Hint")
+        self.fg_act.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        act_row.addWidget(self.fg_act, 1)
+        fg.add_layout(act_row)
+
+        self.fg_hint = QLabel("连接设备后点「刷新」读取当前前台应用。")
+        self.fg_hint.setObjectName("Hint")
+        self.fg_hint.setWordWrap(True)
+        fg.add(self.fg_hint)
+
+        fg_btns = QGridLayout()
+        fg_btns.setSpacing(8)
+        for i, (text, fn, danger) in enumerate((
+                ("结束进程", self.stop_foreground, False),
+                ("清理数据", self.clear_foreground_data, True),
+                ("卸载应用", self.uninstall_foreground, True),
+                ("导出 APK", self.export_foreground_apk, False))):
             b = QPushButton(text)
-            b.setObjectName("GhostButton")
-            b.clicked.connect(lambda _=False, c=code: self.key(c))
-            arow.addWidget(b)
-        shot = QPushButton("截屏并拉取")
-        shot.setObjectName("GhostButton")
-        shot.clicked.connect(lambda: self.main.page("屏幕截取").capture())
-        arow.addWidget(shot)
-        arow.addStretch(1)
-        act_card.add_layout(arow)
-        slay.addWidget(act_card)
+            b.setObjectName("DangerButton" if danger else "SoftButton")
+            b.setMinimumHeight(34)
+            b.clicked.connect(fn)
+            fg_btns.addWidget(b, i // 2, i % 2)
+        fg.add_layout(fg_btns)
+        self._side.addWidget(fg)
 
-        inp_card = Card("文本输入")
-        irow = QHBoxLayout()
+        # ---- 应用启动预设 ----
+        preset = Card("应用启动预设")
+        self.preset_combo = QComboBox()
+        self.preset_combo.setObjectName("FieldInput")
+        self.preset_combo.setMinimumWidth(240)
+        preset.add(self.preset_combo)
+        prow = QHBoxLayout()
+        launch = QPushButton("一键拉起")
+        launch.setObjectName("PrimaryButton")
+        launch.clicked.connect(self.launch_preset)
+        add = QPushButton("新增")
+        add.setObjectName("GhostButton")
+        add.clicked.connect(self.add_preset)
+        remove = QPushButton("删除")
+        remove.setObjectName("GhostButton")
+        remove.clicked.connect(self.remove_preset)
+        prow.addWidget(launch)
+        prow.addWidget(add)
+        prow.addWidget(remove)
+        prow.addStretch(1)
+        preset.add_layout(prow)
+        preset_hint = QLabel("保存常用电视/盒子应用的包名，换设备后也能一键拉起。")
+        preset_hint.setObjectName("Hint")
+        preset_hint.setWordWrap(True)
+        preset.add(preset_hint)
+        self._side.addWidget(preset)
+        self.refresh_presets()
+
+        # ---- 文本推送 ----
+        text_card = Card("推送文本")
+        trow = QHBoxLayout()
         self.text_input = QLineEdit()
         self.text_input.setObjectName("FieldInput")
-        self.text_input.setPlaceholderText("输入要发送到设备的文字（不支持中文）")
-        send = QPushButton("发送")
+        self.text_input.setPlaceholderText("账号、密码、MAC 或搜索关键字")
+        send = QPushButton("推送")
         send.setObjectName("PrimaryButton")
         send.clicked.connect(self.send_text)
-        irow.addWidget(self.text_input, 1)
-        irow.addWidget(send)
-        inp_card.add_layout(irow)
-        slay.addWidget(inp_card)
+        trow.addWidget(self.text_input, 1)
+        trow.addWidget(send)
+        text_card.add_layout(trow)
+        text_card.add(self._hint("通过 ADB 键盘输入到当前焦点输入框；不支持中文。"))
+        self._side.addWidget(text_card)
 
+        # ---- 点击与滑动 ----
         tap_card = Card("点击与滑动")
         trow = QHBoxLayout()
-        xl = QLabel("X"); xl.setObjectName("FieldLabel")
-        self.x_spin = QSpinBox(); self.x_spin.setRange(0, 10000); self.x_spin.setValue(500)
-        yl = QLabel("Y"); yl.setObjectName("FieldLabel")
-        self.y_spin = QSpinBox(); self.y_spin.setRange(0, 10000); self.y_spin.setValue(500)
+        trow.addWidget(self._field_label("X"))
+        self.x_spin = QSpinBox()
+        self.x_spin.setRange(0, 10000)
+        self.x_spin.setValue(500)
+        self.x_spin.setObjectName("FieldInput")
+        trow.addWidget(self.x_spin)
+        trow.addWidget(self._field_label("Y"))
+        self.y_spin = QSpinBox()
+        self.y_spin.setRange(0, 10000)
+        self.y_spin.setValue(500)
+        self.y_spin.setObjectName("FieldInput")
+        trow.addWidget(self.y_spin)
         tap = QPushButton("点击")
-        tap.setObjectName("GhostButton")
+        tap.setObjectName("SoftButton")
         tap.clicked.connect(self.tap)
         longp = QPushButton("长按")
-        longp.setObjectName("GhostButton")
+        longp.setObjectName("SoftButton")
         longp.clicked.connect(self.long_press)
-        trow.addWidget(xl); trow.addWidget(self.x_spin)
-        trow.addWidget(yl); trow.addWidget(self.y_spin)
-        trow.addWidget(tap); trow.addWidget(longp)
+        trow.addWidget(tap)
+        trow.addWidget(longp)
         trow.addStretch(1)
         tap_card.add_layout(trow)
+
         srow = QHBoxLayout()
-        sl = QLabel("滑动方向")
-        sl.setObjectName("FieldLabel")
+        srow.addWidget(self._field_label("滑动方向"))
         self.dir_combo = QComboBox()
         self.dir_combo.addItems(["上滑", "下滑", "左滑", "右滑"])
         self.dir_combo.setFixedWidth(110)
+        srow.addWidget(self.dir_combo)
         sw = QPushButton("执行滑动")
-        sw.setObjectName("GhostButton")
+        sw.setObjectName("SoftButton")
         sw.clicked.connect(self.swipe)
-        srow.addWidget(sl); srow.addWidget(self.dir_combo)
-        srow.addWidget(sw); srow.addStretch(1)
+        srow.addWidget(sw)
+        srow.addStretch(1)
         tap_card.add_layout(srow)
-        slay.addWidget(tap_card)
-        slay.addStretch(1)
-        root.addWidget(side, 1)
+        self._side.addWidget(tap_card)
+        self._side.addStretch(1)
 
-    def _arrow(self, grid, direction, code, row, col):
-        """方向键：四个按钮拼成十字，长按连发。"""
-        b = DpadButton(direction)
-        b.clicked.connect(lambda _=False, c=code: self.key(c, quiet=True))
-        grid.addWidget(b, row, col)
+        scroll.setWidget(holder)
+        root.addWidget(scroll, 1)
+
+    @staticmethod
+    def _field_label(text):
+        lab = QLabel(text)
+        lab.setObjectName("FieldLabel")
+        return lab
+
+    @staticmethod
+    def _hint(text):
+        lab = QLabel(text)
+        lab.setObjectName("Hint")
+        lab.setWordWrap(True)
+        return lab
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if getattr(self.main, "connected", False):
+            QTimer.singleShot(250, self.refresh_foreground)
 
     def key(self, code, quiet=False):
         if not self.require_device():
@@ -4136,6 +4728,164 @@ class ControlPage(BasePage):
             cmd = f"input swipe {x} {y} {x + dist} {y} 300"
         self.adb.shell(cmd)
         self.main.banner.show_msg(f"已{d}", "ok", 2500)
+
+    # ---------------- 前台进程 ----------------
+    def refresh_foreground(self):
+        if not self.require_device():
+            return
+        self.fg_hint.setText("正在读取前台应用…")
+        self.btn_fg.setEnabled(False)
+
+        def job():
+            return self.adb.foreground_activity()
+
+        def done(res):
+            self.btn_fg.setEnabled(True)
+            pkg, act = res
+            self.fg_pkg.setText(pkg or "未获取")
+            self.fg_act.setText(act or "—")
+            self.fg_hint.setText(
+                "已读取当前前台应用。" if pkg
+                else "未读取到前台应用：部分电视/盒子会限制 dumpsys 输出。")
+
+        self.worker(job, on_done=done,
+                    on_fail=lambda e: (self.btn_fg.setEnabled(True),
+                                       self.fg_hint.setText(f"读取失败：{e}")))
+
+    def _current_pkg(self):
+        pkg = self.fg_pkg.text().strip()
+        if not pkg or pkg == "未获取":
+            QMessageBox.information(self, "提示", "请先点「刷新」读取前台应用。")
+            return ""
+        return pkg
+
+    def stop_foreground(self):
+        pkg = self._current_pkg()
+        if not pkg or not self.require_device():
+            return
+        self.adb.shell(f"am force-stop {pkg}")
+        self.main.banner.show_msg(f"已结束进程：{pkg}", "ok", 4000)
+        QTimer.singleShot(500, self.refresh_foreground)
+
+    def clear_foreground_data(self):
+        pkg = self._current_pkg()
+        if not pkg or not self.require_device():
+            return
+        if QMessageBox.warning(
+                self, "确认清理数据",
+                f"将清除 {pkg} 的全部本地数据（不可恢复）。\n\n确定继续？",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+
+        def job():
+            return self.adb.shell(f"pm clear {pkg}")
+
+        self.worker(job, on_done=lambda out: (
+            self.main.banner.show_msg((out or "已清理").strip()[:100], "ok", 5000),
+            QTimer.singleShot(400, self.refresh_foreground)),
+            on_fail=lambda e: self.main.banner.show_msg(f"清理失败：{e}", "err", 6000))
+
+    def uninstall_foreground(self):
+        pkg = self._current_pkg()
+        if not pkg or not self.require_device():
+            return
+        if QMessageBox.warning(
+                self, "确认卸载",
+                f"确认卸载 {pkg}？\n该应用的本地数据将一并删除，且不可恢复。",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+
+        def job():
+            return self.adb.shell(f"pm uninstall {pkg}")
+
+        def done(out):
+            self.main.banner.show_msg((out or "卸载完成").strip()[:120], "ok", 6000)
+            self.fg_pkg.setText("未获取")
+            self.fg_act.setText("—")
+            self.main.page("应用管理").refresh_list()
+
+        self.worker(job, on_done=done,
+                    on_fail=lambda e: self.main.banner.show_msg(f"卸载失败：{e}", "err", 6000))
+
+    def export_foreground_apk(self):
+        pkg = self._current_pkg()
+        if not pkg or not self.require_device():
+            return
+        out = self.adb.shell(f"pm path {pkg}")
+        paths = [ln.strip()[len("package:"):] for ln in out.splitlines()
+                 if ln.strip().startswith("package:")]
+        if not paths:
+            QMessageBox.warning(self, "导出失败", "未找到该应用的 APK 路径。")
+            return
+        d = QFileDialog.getExistingDirectory(self, "选择 APK 保存目录")
+        if not d:
+            return
+        self.main.set_busy(True, "导出 APK…")
+        okn = 0
+        for rp in paths:
+            rc, _, _ = self.adb.pull(rp, str(Path(d) / Path(rp).name), timeout=300)
+            okn += 1 if rc == 0 else 0
+        self.main.set_busy(False)
+        self.main.banner.show_msg(f"已导出 {okn}/{len(paths)} 个 APK 到 {d}",
+                                  "ok" if okn else "err", 6000)
+
+    # ---------------- 应用预设 ----------------
+    def refresh_presets(self):
+        self.preset_combo.clear()
+        presets = self.main.cfg["app_presets"] or []
+        if not isinstance(presets, list):
+            presets = []
+        for item in presets:
+            if isinstance(item, dict) and item.get("pkg"):
+                name = item.get("name") or item["pkg"]
+                self.preset_combo.addItem(f"{name}  ·  {item['pkg']}", item)
+        if not presets:
+            self.preset_combo.addItem("暂无预设，点「新增」添加", None)
+
+    def add_preset(self):
+        pkg, ok = QInputDialog.getText(self, "新增启动预设", "应用包名（例如 com.android.settings）：")
+        if not ok or not pkg.strip():
+            return
+        pkg = pkg.strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.]+", pkg):
+            QMessageBox.warning(self, "包名不合法", "包名只能包含字母、数字、下划线和点。")
+            return
+        name, ok2 = QInputDialog.getText(self, "预设名称", "显示名称（可留空）：")
+        if not ok2:
+            return
+        name = (name or "").strip() or pkg
+        presets = [p for p in (self.main.cfg["app_presets"] or [])
+                   if isinstance(p, dict) and p.get("pkg") != pkg]
+        presets.append({"name": name, "pkg": pkg})
+        self.main.cfg["app_presets"] = presets
+        self.refresh_presets()
+        self.main.banner.show_msg(f"已添加预设：{name}", "ok", 4000)
+
+    def remove_preset(self):
+        data = self.preset_combo.currentData()
+        if not isinstance(data, dict):
+            return
+        if QMessageBox.question(self, "删除预设", f"删除「{data.get('name')}」？") != QMessageBox.Yes:
+            return
+        presets = [p for p in (self.main.cfg["app_presets"] or [])
+                   if isinstance(p, dict) and p.get("pkg") != data.get("pkg")]
+        self.main.cfg["app_presets"] = presets
+        self.refresh_presets()
+
+    def launch_preset(self):
+        data = self.preset_combo.currentData()
+        if not isinstance(data, dict) or not self.require_device():
+            QMessageBox.information(self, "提示", "请先新增并选择一个启动预设。")
+            return
+        pkg = data.get("pkg", "")
+        out = self.adb.shell(
+            f"monkey -p {pkg} -c android.intent.category.LAUNCHER 1")
+        ok = "injected" in (out or "").lower() or "Events injected" in (out or "")
+        self.main.banner.show_msg(
+            f"已拉起 {data.get('name', pkg)}" if ok else (out.strip()[:120] or "启动失败"),
+            "ok" if ok else "err", 5000)
+        if ok:
+            QTimer.singleShot(600, self.refresh_foreground)
 
 
 # ---------------------------------------------------------------- 日志与终端页
@@ -4305,6 +5055,369 @@ class LogPage(BasePage):
                     on_fail=lambda e: self.term_view.appendPlainText(f"错误：{e}"))
 
 
+class DiagnosticsPage(BasePage):
+    """诊断采集：把日志、截图、设备信息与时间书签汇到一个会话目录并打包。
+
+    设计参考 bbTool 的「诊断采集」思路，但不内置网络抓包，保持单文件零依赖。
+    """
+
+    line_signal = Signal(str)
+
+    def __init__(self, main):
+        super().__init__(main)
+        self.line_signal.connect(self._append_line)
+        self.proc = None
+        self.session_dir = None
+        self.log_path = None
+        self.bookmarks = []
+        self._lines = []
+        self._shot_index = 0
+        self._start_ts = None
+        self._log_file = None
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 16, 16, 16)
+        root.setSpacing(14)
+
+        top = Card("诊断采集")
+        row1 = QHBoxLayout()
+        self.btn_start = QPushButton("开始采集")
+        self.btn_start.setObjectName("PrimaryButton")
+        self.btn_start.clicked.connect(self.toggle)
+        self.btn_bookmark = QPushButton("添加时间书签")
+        self.btn_bookmark.setObjectName("GhostButton")
+        self.btn_bookmark.clicked.connect(self.add_bookmark)
+        self.btn_shot = QPushButton("截屏归档")
+        self.btn_shot.setObjectName("GhostButton")
+        self.btn_shot.clicked.connect(self.capture_screen)
+        self.only_new = QCheckBox("仅抓取新日志")
+        self.only_new.setChecked(True)
+        self.only_new.setToolTip("开始前清空设备 logcat 缓冲区，避免把历史日志全部写入文件")
+        row1.addWidget(self.btn_start)
+        row1.addWidget(self.btn_bookmark)
+        row1.addWidget(self.btn_shot)
+        row1.addWidget(self.only_new)
+        row1.addStretch(1)
+        top.add_layout(row1)
+
+        row2 = QHBoxLayout()
+        self.btn_info = QPushButton("保存设备信息 JSON")
+        self.btn_info.setObjectName("SoftButton")
+        self.btn_info.clicked.connect(self.save_device_info)
+        self.btn_zip = QPushButton("打包 ZIP")
+        self.btn_zip.setObjectName("PrimaryButton")
+        self.btn_zip.clicked.connect(self.export_zip)
+        self.btn_open = QPushButton("打开会话目录")
+        self.btn_open.setObjectName("GhostButton")
+        self.btn_open.clicked.connect(self.open_dir)
+        row2.addWidget(self.btn_info)
+        row2.addWidget(self.btn_zip)
+        row2.addWidget(self.btn_open)
+        row2.addStretch(1)
+        top.add_layout(row2)
+
+        self.status = QLabel("尚未开始。采集会创建独立目录，日志实时写入文件。")
+        self.status.setObjectName("Hint")
+        self.status.setWordWrap(True)
+        top.add(self.status)
+        root.addWidget(top)
+
+        split = QSplitter(Qt.Horizontal)
+        log_card = Card("采集日志")
+        self.log_view = QPlainTextEdit()
+        self.log_view.setReadOnly(True)
+        self.log_view.setObjectName("LogBox")
+        log_card.add(self.log_view)
+        split.addWidget(log_card)
+
+        side = Card("会话信息")
+        self.lbl_device = QLabel("设备：—")
+        self.lbl_device.setObjectName("InfoValue")
+        self.lbl_device.setWordWrap(True)
+        self.lbl_dir = QLabel("目录：—")
+        self.lbl_dir.setObjectName("Hint")
+        self.lbl_dir.setWordWrap(True)
+        self.lbl_elapsed = QLabel("时长：00:00:00")
+        self.lbl_elapsed.setObjectName("Hint")
+        side.add(self.lbl_device)
+        side.add(self.lbl_dir)
+        side.add(self.lbl_elapsed)
+        side.add(self._hint("时间书签：在关键操作时点一下，导出 ZIP 时会附带书签文件。"))
+        self.bookmark_list = QListWidget()
+        self.bookmark_list.setMinimumHeight(180)
+        side.add(self.bookmark_list)
+        split.addWidget(side)
+        split.setStretchFactor(0, 3)
+        split.setStretchFactor(1, 2)
+        root.addWidget(split, 1)
+
+        self.timer = QTimer(self)
+        self.timer.setInterval(1000)
+        self.timer.timeout.connect(self._tick)
+
+    @staticmethod
+    def _hint(text):
+        lab = QLabel(text)
+        lab.setObjectName("Hint")
+        lab.setWordWrap(True)
+        return lab
+
+    def _device_label(self):
+        try:
+            page = self.main.page("设备信息")
+            model = page.fields.get("设备型号")
+            if model and model.text() not in ("", "—"):
+                return model.text()
+        except Exception:
+            pass
+        return self.main.serial or "device"
+
+    def toggle(self):
+        if self.proc:
+            self.stop()
+        else:
+            self.start()
+
+    def start(self):
+        if not self.require_device():
+            return
+        name = sanitize_filename(self._device_label(), 40)
+        stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        base = app_subdir("diagnostics")
+        self.session_dir = base / f"{name}_{stamp}"
+        try:
+            self.session_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            QMessageBox.warning(self, "创建目录失败", str(exc))
+            return
+        self.log_path = self.session_dir / "logcat.txt"
+        try:
+            self._log_file = open(self.log_path, "w", encoding="utf-8")
+        except OSError as exc:
+            QMessageBox.warning(self, "创建日志失败", str(exc))
+            return
+        self.bookmarks = []
+        self.bookmark_list.clear()
+        self._lines = []
+        self._shot_index = 0
+        self.log_view.clear()
+        self._start_ts = time.time()
+        if self.only_new.isChecked():
+            try:
+                self.adb.shell("logcat -c", timeout=10)
+            except Exception:
+                pass
+        try:
+            si = AdbClient._startupinfo()
+            self.proc = subprocess.Popen(
+                [self.adb.adb_path] + self.adb._s(["logcat", "-v", "time"]),
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                startupinfo=si, bufsize=0,
+            )
+        except Exception as exc:
+            self.proc = None
+            self._close_log()
+            QMessageBox.warning(self, "启动失败", f"logcat 启动失败：{exc}")
+            return
+        import threading
+        threading.Thread(target=self._reader, daemon=True).start()
+        self.btn_start.setText("停止采集")
+        self.btn_start.setObjectName("GhostButton")
+        self.btn_start.style().unpolish(self.btn_start)
+        self.btn_start.style().polish(self.btn_start)
+        self.timer.start()
+        self.lbl_device.setText(f"设备：{self._device_label()}（{self.main.serial}）")
+        self.lbl_dir.setText(f"目录：{self.session_dir}")
+        self.lbl_elapsed.setText("时长：00:00:00")
+        self.status.setText("采集中：日志实时写入 logcat.txt；可添加书签、截屏归档、保存设备信息。")
+        self.main.banner.show_msg(f"诊断采集已开始：{self.session_dir}", "ok", 5000)
+
+    def _reader(self):
+        proc = self.proc
+        while proc and proc.stdout:
+            try:
+                line = proc.stdout.readline()
+            except Exception:
+                break
+            if not line:
+                break
+            text = line.decode("utf-8", errors="replace").rstrip()
+            self._lines.append(text)
+            if len(self._lines) > 20000:
+                del self._lines[:5000]
+            try:
+                if self._log_file:
+                    self._log_file.write(text + "\n")
+                    self._log_file.flush()
+            except Exception:
+                pass
+            self.line_signal.emit(text)
+
+    def _append_line(self, text):
+        self.log_view.appendPlainText(text)
+        sb = self.log_view.verticalScrollBar()
+        sb.setValue(sb.maximum())
+
+    def _tick(self):
+        if not self._start_ts:
+            return
+        sec = int(time.time() - self._start_ts)
+        self.lbl_elapsed.setText(
+            f"时长：{sec // 3600:02d}:{sec % 3600 // 60:02d}:{sec % 60:02d}")
+
+    def stop(self):
+        if self.proc:
+            try:
+                self.proc.terminate()
+                self.proc.wait(timeout=3)
+            except Exception:
+                pass
+            self.proc = None
+        self.timer.stop()
+        self._close_log()
+        self.btn_start.setText("开始采集")
+        self.btn_start.setObjectName("PrimaryButton")
+        self.btn_start.style().unpolish(self.btn_start)
+        self.btn_start.style().polish(self.btn_start)
+        self.status.setText("采集已停止。可继续截屏归档、保存设备信息，或打包 ZIP。")
+
+    def _close_log(self):
+        try:
+            if self._log_file:
+                self._log_file.close()
+        except Exception:
+            pass
+        self._log_file = None
+
+    def add_bookmark(self):
+        if not self.session_dir or not self._start_ts:
+            QMessageBox.information(self, "提示", "请先开始采集。")
+            return
+        note, ok = QInputDialog.getText(self, "添加时间书签", "备注（可留空）：")
+        if not ok:
+            return
+        sec = int(time.time() - self._start_ts)
+        line_no = len(self._lines)
+        text = f"[{sec // 3600:02d}:{sec % 3600 // 60:02d}:{sec % 60:02d}] 行 {line_no}  {note.strip()}"
+        self.bookmarks.append(text)
+        self.bookmark_list.addItem(text)
+        try:
+            with open(self.session_dir / "bookmarks.txt", "a", encoding="utf-8") as f:
+                f.write(text + "\n")
+        except Exception:
+            pass
+
+    def capture_screen(self):
+        if not self.require_device():
+            return
+        if not self.session_dir:
+            if QMessageBox.question(
+                    self, "尚未开始采集", "当前没有采集会话，是否先创建会话？") != QMessageBox.Yes:
+                return
+            self.start()
+            if not self.session_dir:
+                return
+        self._shot_index += 1
+        dst = self.session_dir / f"screen_{self._shot_index:02d}.png"
+        self.status.setText("正在截屏…")
+
+        def job():
+            rc, out, err = self.adb.run(
+                self.adb._s(["exec-out", "screencap", "-p"]), timeout=30, binary=True)
+            if rc == 0 and out.startswith(b"\x89PNG"):
+                Path(dst).write_bytes(out)
+                return True, ""
+            remote = "/sdcard/_adbtool_diag.png"
+            self.adb.shell(f"screencap -p {remote}")
+            rc2, _, err2 = self.adb.pull(remote, str(dst), timeout=60)
+            self.adb.shell(f"rm -f {remote}")
+            if rc2 == 0 and Path(dst).exists():
+                return True, ""
+            return False, (err or err2 or "截屏失败").strip()[:160]
+
+        def done(res):
+            ok, msg = res
+            self.status.setText(f"已归档截图：{dst.name}" if ok else f"截屏失败：{msg}")
+            self.main.banner.show_msg(
+                f"截图已归档：{dst.name}" if ok else f"截屏失败：{msg}",
+                "ok" if ok else "err", 5000)
+
+        self.worker(job, on_done=done,
+                    on_fail=lambda e: self.status.setText(f"截屏失败：{e}"))
+
+    def save_device_info(self):
+        if not self.require_device():
+            return
+        if not self.session_dir:
+            QMessageBox.information(self, "提示", "请先开始采集。")
+            return
+        self.status.setText("正在读取设备信息…")
+
+        def job():
+            props = self.adb.getprop_all()
+            probe = DeviceProbe(self.adb, props)
+            data = {
+                "captured_at": datetime.datetime.now().isoformat(timespec="seconds"),
+                "serial": self.main.serial,
+                "props": props,
+            }
+            try:
+                kind, why = probe.detect_type()
+                data["device_type"] = {"value": kind, "evidence": why}
+            except Exception as exc:
+                data["device_type"] = {"value": "未知", "evidence": str(exc)}
+            try:
+                verdict, evidence = probe.detect_root()
+                data["root"] = {"value": verdict, "evidence": evidence}
+            except Exception as exc:
+                data["root"] = {"value": "未知", "evidence": str(exc)}
+            return data
+
+        def done(data):
+            dst = self.session_dir / "device.json"
+            dst.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            self.status.setText(f"设备信息已保存：{dst.name}")
+            self.main.banner.show_msg(f"设备信息已保存：{dst.name}", "ok", 5000)
+
+        self.worker(job, on_done=done,
+                    on_fail=lambda e: self.status.setText(f"保存失败：{e}"))
+
+    def export_zip(self):
+        if not self.session_dir or not self.session_dir.exists():
+            QMessageBox.information(self, "提示", "请先开始采集。")
+            return
+        if self.proc:
+            self.stop()
+        name = sanitize_filename(self._device_label(), 40)
+        default = app_dir() / f"{name}_诊断_{datetime.datetime.now():%Y%m%d_%H%M%S}.zip"
+        path, _ = QFileDialog.getSaveFileName(self, "打包诊断采集", str(default),
+                                              "ZIP 压缩包 (*.zip)")
+        if not path:
+            return
+        try:
+            with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+                for f in sorted(self.session_dir.rglob("*")):
+                    if f.is_file():
+                        zf.write(f, f.relative_to(self.session_dir))
+            self.main.banner.show_msg(f"已打包：{path}", "ok", 6000)
+            self.status.setText(f"已打包：{path}")
+        except Exception as exc:
+            QMessageBox.warning(self, "打包失败", str(exc))
+
+    def open_dir(self):
+        if not self.session_dir or not self.session_dir.exists():
+            QMessageBox.information(self, "提示", "请先开始采集。")
+            return
+        try:
+            os.startfile(str(self.session_dir))
+        except Exception as exc:
+            QMessageBox.warning(self, "打开失败", str(exc))
+
+    def stop_if_running(self):
+        if self.proc:
+            self.stop()
+
+
 # ---------------------------------------------------------------- 设置页
 
 class SettingsPage(BasePage):
@@ -4347,6 +5460,9 @@ class SettingsPage(BasePage):
         wrap = QWidget()
         wrap.setLayout(pick_row)
         form.addRow("", wrap)
+        self.startup_cb = QCheckBox("启动时自动扫描当前网段，并弹出设备选择框")
+        self.startup_cb.setChecked(bool(self.main.cfg["startup_scan"]))
+        form.addRow("启动行为", self.startup_cb)
         card.add_layout(form)
 
         save_btn = QPushButton("保存设置")
@@ -4377,6 +5493,77 @@ class SettingsPage(BasePage):
         env_card.add(env_note)
         root.addWidget(env_card)
         self.refresh_env_label()
+        QTimer.singleShot(600, self.refresh_root_state)
+
+        # ---- 开发者工具 ----
+        dev = Card("开发者工具")
+        dev.add(self._hint(
+            "以下操作直接作用于当前设备，请确认已连接正确设备。"
+            "端口转发用于把电脑端口映射到设备端口；重启与 Root 操作可能中断连接。"))
+
+        fwd_row = QHBoxLayout()
+        fwd_row.addWidget(QLabel("本机端口"))
+        self.fwd_local = QSpinBox()
+        self.fwd_local.setRange(1, 65535)
+        self.fwd_local.setValue(8080)
+        self.fwd_local.setFixedWidth(90)
+        fwd_row.addWidget(self.fwd_local)
+        fwd_row.addWidget(QLabel("设备端口"))
+        self.fwd_remote = QSpinBox()
+        self.fwd_remote.setRange(1, 65535)
+        self.fwd_remote.setValue(8080)
+        self.fwd_remote.setFixedWidth(90)
+        fwd_row.addWidget(self.fwd_remote)
+        add_fwd = QPushButton("添加转发")
+        add_fwd.setObjectName("SoftButton")
+        add_fwd.clicked.connect(self.forward_add)
+        del_fwd = QPushButton("移除转发")
+        del_fwd.setObjectName("GhostButton")
+        del_fwd.clicked.connect(self.forward_remove)
+        list_fwd = QPushButton("查看列表")
+        list_fwd.setObjectName("GhostButton")
+        list_fwd.clicked.connect(self.forward_list)
+        fwd_row.addWidget(add_fwd)
+        fwd_row.addWidget(del_fwd)
+        fwd_row.addWidget(list_fwd)
+        fwd_row.addStretch(1)
+        dev.add_layout(fwd_row)
+
+        self.fwd_view = QPlainTextEdit()
+        self.fwd_view.setReadOnly(True)
+        self.fwd_view.setMaximumHeight(90)
+        self.fwd_view.setObjectName("LogBox")
+        dev.add(self.fwd_view)
+
+        reboot_row = QHBoxLayout()
+        reboot_row.addWidget(QLabel("重启模式"))
+        self.reboot_combo = QComboBox()
+        self.reboot_combo.addItems(["系统", "Recovery", "Bootloader"])
+        self.reboot_combo.setFixedWidth(140)
+        reboot_row.addWidget(self.reboot_combo)
+        rb = QPushButton("重启设备")
+        rb.setObjectName("DangerButton")
+        rb.clicked.connect(self.reboot_device)
+        reboot_row.addWidget(rb)
+        reboot_row.addSpacing(18)
+        reboot_row.addWidget(QLabel("Root 模式"))
+        self.root_state = QLabel("未检测")
+        self.root_state.setObjectName("Hint")
+        reboot_row.addWidget(self.root_state)
+        root_on = QPushButton("adb root")
+        root_on.setObjectName("GhostButton")
+        root_on.clicked.connect(lambda: self.root_mode(True))
+        root_off = QPushButton("adb unroot")
+        root_off.setObjectName("GhostButton")
+        root_off.clicked.connect(lambda: self.root_mode(False))
+        reboot_row.addWidget(root_on)
+        reboot_row.addWidget(root_off)
+        reboot_row.addStretch(1)
+        dev.add_layout(reboot_row)
+        dev.add(self._hint(
+            "Root 开关依赖设备本身：仅 userdebug/eng 或已 root 的设备可用；"
+            "操作后 adb 可能短暂断开，属于正常现象。"))
+        root.addWidget(dev)
 
         # ---- 关于 ----
         about = Card("关于本软件")
@@ -4438,6 +5625,126 @@ class SettingsPage(BasePage):
                 return pm.scaled(56, 56, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         return QPixmap()
 
+    @staticmethod
+    def _hint(text):
+        lab = QLabel(text)
+        lab.setObjectName("Hint")
+        lab.setWordWrap(True)
+        return lab
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        QTimer.singleShot(300, self.refresh_root_state)
+
+    # ---- 开发者工具 ----
+    def forward_add(self):
+        if not self.require_device():
+            return
+        lp, rp = self.fwd_local.value(), self.fwd_remote.value()
+
+        def job():
+            return self.adb.forward_add(lp, rp)
+
+        def done(res):
+            rc, out, err = res
+            self.main.banner.show_msg(
+                f"已添加 tcp:{lp} → tcp:{rp}" if rc == 0 else (err or out)[:120],
+                "ok" if rc == 0 else "err", 5000)
+            self.forward_list()
+
+        self.worker(job, on_done=done,
+                    on_fail=lambda e: self.main.banner.show_msg(f"添加失败：{e}", "err", 6000))
+
+    def forward_remove(self):
+        if not self.require_device():
+            return
+        lp = self.fwd_local.value()
+
+        def job():
+            return self.adb.forward_remove(lp)
+
+        def done(res):
+            rc, out, err = res
+            self.main.banner.show_msg(
+                f"已移除 tcp:{lp}" if rc == 0 else (err or out)[:120],
+                "ok" if rc == 0 else "err", 5000)
+            self.forward_list()
+
+        self.worker(job, on_done=done,
+                    on_fail=lambda e: self.main.banner.show_msg(f"移除失败：{e}", "err", 6000))
+
+    def forward_list(self):
+        if not self.require_device():
+            return
+
+        def job():
+            return self.adb.forward_list()
+
+        def done(res):
+            rc, out, err = res
+            self.fwd_view.setPlainText((out or err or "（无转发规则）").strip())
+
+        self.worker(job, on_done=done,
+                    on_fail=lambda e: self.fwd_view.setPlainText(f"读取失败：{e}"))
+
+    def reboot_device(self):
+        if not self.require_device():
+            return
+        mode = {"系统": "", "Recovery": "recovery", "Bootloader": "bootloader"}[
+            self.reboot_combo.currentText()]
+        if QMessageBox.warning(
+                self, "确认重启",
+                f"将把设备重启到「{self.reboot_combo.currentText()}」模式，"
+                "连接会中断。确定继续？",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+
+        def job():
+            return self.adb.reboot(mode)
+
+        self.worker(job, on_done=lambda res: self.main.banner.show_msg(
+            "重启命令已发送，设备将断开连接。" if res[0] == 0 else (res[2] or res[1])[:120],
+            "ok" if res[0] == 0 else "err", 6000),
+            on_fail=lambda e: self.main.banner.show_msg(f"重启失败：{e}", "err", 6000))
+
+    def root_mode(self, enable: bool):
+        if not self.require_device():
+            return
+        if QMessageBox.warning(
+                self, "确认切换 Root 模式",
+                f"将执行 adb {'root' if enable else 'unroot'}，"
+                "adb 可能短暂断开，且仅部分设备支持。确定继续？",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+
+        def job():
+            return self.adb.root_mode(enable)
+
+        def done(res):
+            rc, out, err = res
+            self.main.banner.show_msg(
+                (out or err or "命令已执行").strip()[:140],
+                "ok" if rc == 0 else "err", 7000)
+            QTimer.singleShot(800, self.refresh_root_state)
+
+        self.worker(job, on_done=done,
+                    on_fail=lambda e: self.main.banner.show_msg(f"切换失败：{e}", "err", 6000))
+
+    def refresh_root_state(self):
+        if not getattr(self.main, "connected", False):
+            self.root_state.setText("未连接设备")
+            return
+
+        def job():
+            return self.adb.shell("id")
+
+        def done(out):
+            text = (out or "").strip()
+            self.root_state.setText("uid=0（root）" if "uid=0" in text else "普通用户")
+
+        self.worker(job, on_done=done,
+                    on_fail=lambda e: self.root_state.setText("读取失败"))
+
     def refresh_env_label(self):
         bundled = AdbClient.bundled_dir() / "adb.exe"
         if bundled.exists():
@@ -4462,7 +5769,12 @@ class SettingsPage(BasePage):
         cfg["adb_path"] = self.adb_edit.text().strip()
         cfg["timeout"] = self.timeout_spin.value()
         cfg["save_dir"] = self.save_dir_edit.text().strip()
+        cfg["startup_scan"] = self.startup_cb.isChecked()
         self.main.adb = AdbClient(cfg["adb_path"] or AdbClient.locate())
+        if self.main.serial:
+            self.main.adb.serial = self.main.serial
+        for page in self.main.pages:
+            page.adb = self.main.adb
         self.main.page("屏幕截取").dir_edit.setText(str(self.main.save_dir()))
         self.main.banner.show_msg("设置已保存", "ok", 4000)
 
@@ -4520,6 +5832,257 @@ class PairDialog(QDialog):
         return self.addr_edit.text().strip(), self.code_edit.text().strip()
 
 
+class DevicePickerDialog(QDialog):
+    """启动设备选择：自动扫描当前网段，同时列出已连接与历史设备。"""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.main = parent
+        self.setWindowTitle("选择设备")
+        self.setMinimumSize(680, 560)
+        self.rows = []
+        self._scanning = False
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(22, 20, 22, 18)
+        root.setSpacing(12)
+
+        title = QLabel("选择设备")
+        title.setObjectName("DialogTitle")
+        root.addWidget(title)
+        sub = QLabel("正在自动扫描当前网段；也可以直接输入 IP 连接，或从历史设备中选择。")
+        sub.setObjectName("Hint")
+        sub.setWordWrap(True)
+        root.addWidget(sub)
+
+        self.table = QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels(["设备", "地址", "状态"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(46)
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        hh = self.table.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.Stretch)
+        hh.setSectionResizeMode(1, QHeaderView.Stretch)
+        hh.setSectionResizeMode(2, QHeaderView.Fixed)
+        self.table.setColumnWidth(2, 96)
+        self.table.itemDoubleClicked.connect(lambda _: self.connect_selected())
+        root.addWidget(self.table, 1)
+
+        self.status = QLabel("准备扫描…")
+        self.status.setObjectName("Hint")
+        root.addWidget(self.status)
+
+        ip_row = QHBoxLayout()
+        ip_row.addWidget(QLabel("IP 地址"))
+        self.ip_input = SegmentIPInput()
+        prefix = local_ip_prefix()
+        self.ip_input.set_value(prefix + ".1")
+        ip_row.addWidget(self.ip_input)
+        self.btn_connect = QPushButton("连接")
+        self.btn_connect.setObjectName("PrimaryButton")
+        self.btn_connect.setFixedWidth(88)
+        self.btn_connect.clicked.connect(self.connect_input)
+        ip_row.addWidget(self.btn_connect)
+        ip_row.addStretch(1)
+        root.addLayout(ip_row)
+
+        btns = QHBoxLayout()
+        self.btn_scan = QPushButton("重新扫描")
+        self.btn_scan.setObjectName("GhostButton")
+        self.btn_scan.clicked.connect(self.start_scan)
+        btns.addWidget(self.btn_scan)
+        btns.addStretch(1)
+        skip = QPushButton("暂不连接")
+        skip.setObjectName("GhostButton")
+        skip.clicked.connect(self.reject)
+        btns.addWidget(skip)
+        enter = QPushButton("进入")
+        enter.setObjectName("PrimaryButton")
+        enter.clicked.connect(self.accept)
+        btns.addWidget(enter)
+        root.addLayout(btns)
+
+        known = self.main.cfg["known_devices"] or []
+        for item in known:
+            if isinstance(item, dict) and item.get("serial"):
+                self._add_row(item.get("name") or item["serial"],
+                              item["serial"], "已断开", item["serial"])
+        self.start_scan()
+
+    def _add_row(self, name, address, state, serial):
+        if not serial:
+            return
+        for r in range(self.table.rowCount()):
+            it = self.table.item(r, 1)
+            if it and it.data(Qt.UserRole) == serial:
+                self.table.item(r, 2).setText(state)
+                return
+        r = self.table.rowCount()
+        self.table.insertRow(r)
+        a = QTableWidgetItem(name or serial)
+        a.setToolTip(name or serial)
+        b = QTableWidgetItem(address or serial)
+        b.setData(Qt.UserRole, serial)
+        c = QTableWidgetItem(state)
+        c.setTextAlignment(Qt.AlignCenter)
+        self.table.setItem(r, 0, a)
+        self.table.setItem(r, 1, b)
+        self.table.setItem(r, 2, c)
+        if state == "已连接":
+            c.setForeground(QColor("#15803D"))
+        else:
+            c.setForeground(QColor("#94A3B8"))
+
+    def start_scan(self):
+        if self._scanning:
+            return
+        self._scanning = True
+        self.btn_scan.setEnabled(False)
+        prefix = local_ip_prefix()
+        if self.main.ip_input.is_valid():
+            parts = self.main.ip_input.value().split(".")
+            if len(parts) >= 3:
+                prefix = ".".join(parts[:3])
+        self.status.setText(f"正在扫描 {prefix}.0/24 的 5555 端口…")
+        try:
+            devs = dict(self.main.adb.devices())
+        except Exception:
+            devs = {}
+        for serial, state in devs.items():
+            self._add_row(serial, serial, "已连接" if state == "device" else state, serial)
+
+        def job():
+            hits = scan_subnet(prefix, 5555)
+            out = []
+            for host in hits:
+                target = f"{host}:5555"
+                if target in devs and devs.get(target) == "device":
+                    out.append((target, target, "已连接"))
+                    continue
+                ok, msg, tgt = self.main.adb.connect(host, 5555)
+                if not ok:
+                    out.append((host, target, "连接失败"))
+                    continue
+                props = self.main.adb.getprop_all(tgt)
+                name = (props.get("ro.product.model") or props.get("ro.product.device")
+                        or host)
+                out.append((name, target, "可连接"))
+            return out
+
+        def done(rows):
+            self._scanning = False
+            self.btn_scan.setEnabled(True)
+            for name, address, state in rows:
+                self._add_row(name, address, state, address)
+            n = sum(1 for _, _, s in rows if s in ("可连接", "已连接"))
+            self.status.setText(
+                f"扫描完成：发现 {len(rows)} 个设备，{n} 个可用。双击行可直接连接。")
+
+        w = Worker(job)
+        _keep(self.main, w)
+        w.signals.done.connect(done)
+        w.signals.fail.connect(lambda e: (setattr(self, "_scanning", False),
+                                          self.btn_scan.setEnabled(True),
+                                          self.status.setText(f"扫描失败：{e}")))
+        QThreadPool.globalInstance().start(w)
+
+    def _selected_serial(self):
+        items = self.table.selectedItems()
+        if not items:
+            return ""
+        it = self.table.item(items[0].row(), 1)
+        return it.data(Qt.UserRole) if it else ""
+
+    def connect_selected(self):
+        serial = self._selected_serial()
+        if not serial:
+            self.status.setText("请先选择一台设备，或直接输入 IP。")
+            return
+        self.main.connect_serial(serial)
+        self.accept()
+
+    def connect_input(self):
+        if not self.ip_input.is_valid():
+            self.status.setText("请输入完整的 4 段 IP。")
+            return
+        self.main.ip_input.set_value(self.ip_input.value())
+        self.main.ip_input.port.setValue(self.ip_input.port_value())
+        self.main.connect_device()
+        self.accept()
+
+
+def nav_icon(name: str, color: str = "#64748B") -> QIcon:
+    """为左侧导航绘制简洁线性图标（不依赖字体或外部图片）。"""
+    pm = QPixmap(36, 36)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    pen = QPen(QColor(color), 2.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    if name == "屏幕截取":
+        p.drawRoundedRect(QRectF(7, 10, 22, 16), 2, 2)
+        p.drawEllipse(QPointF(18, 18), 4, 4)
+        p.drawLine(QPointF(12, 10), QPointF(14, 7))
+        p.drawLine(QPointF(24, 10), QPointF(22, 7))
+        p.drawLine(QPointF(14, 7), QPointF(22, 7))
+    elif name == "屏幕录制":
+        p.drawEllipse(QPointF(18, 18), 10, 10)
+        p.setBrush(QColor(color))
+        p.drawEllipse(QPointF(18, 18), 4, 4)
+    elif name == "应用管理":
+        for x, y in ((8, 8), (19, 8), (8, 19), (19, 19)):
+            p.drawRoundedRect(QRectF(x, y, 9, 9), 2, 2)
+    elif name == "文件传输":
+        p.drawRoundedRect(QRectF(6, 12, 24, 16), 2, 2)
+        p.drawLine(QPointF(6, 12), QPointF(12, 8))
+        p.drawLine(QPointF(12, 8), QPointF(17, 8))
+        p.drawLine(QPointF(17, 8), QPointF(19, 12))
+        p.drawLine(QPointF(12, 24), QPointF(24, 24))
+        p.drawLine(QPointF(21, 21), QPointF(24, 24))
+        p.drawLine(QPointF(21, 27), QPointF(24, 24))
+    elif name == "设备信息":
+        p.drawRoundedRect(QRectF(10, 6, 16, 24), 3, 3)
+        p.drawLine(QPointF(15, 10), QPointF(21, 10))
+        p.drawEllipse(QPointF(18, 25), 1.2, 1.2)
+    elif name == "性能监控":
+        p.drawLine(QPointF(6, 26), QPointF(12, 18))
+        p.drawLine(QPointF(12, 18), QPointF(17, 22))
+        p.drawLine(QPointF(17, 22), QPointF(24, 10))
+        p.drawLine(QPointF(24, 10), QPointF(29, 14))
+    elif name == "远程控制":
+        p.drawRoundedRect(QRectF(8, 12, 20, 14), 4, 4)
+        p.drawEllipse(QPointF(18, 19), 3, 3)
+        p.drawLine(QPointF(11, 19), QPointF(13, 19))
+        p.drawLine(QPointF(23, 19), QPointF(25, 19))
+    elif name == "日志与终端":
+        p.drawLine(QPointF(9, 11), QPointF(15, 18))
+        p.drawLine(QPointF(15, 18), QPointF(9, 25))
+        p.drawLine(QPointF(18, 26), QPointF(27, 26))
+    elif name == "诊断采集":
+        p.drawLine(QPointF(6, 20), QPointF(11, 20))
+        p.drawLine(QPointF(11, 20), QPointF(14, 12))
+        p.drawLine(QPointF(14, 12), QPointF(17, 26))
+        p.drawLine(QPointF(17, 26), QPointF(21, 17))
+        p.drawLine(QPointF(21, 17), QPointF(25, 20))
+        p.drawLine(QPointF(25, 20), QPointF(30, 20))
+    elif name == "局域网扫描":
+        p.drawArc(QRectF(8, 10, 20, 20), 45 * 16, 90 * 16)
+        p.drawArc(QRectF(12, 14, 12, 12), 45 * 16, 90 * 16)
+        p.setBrush(QColor(color))
+        p.drawEllipse(QPointF(18, 25), 1.8, 1.8)
+    else:  # 设置与关于
+        p.drawEllipse(QPointF(18, 18), 5, 5)
+        for ang in range(0, 360, 45):
+            rad = math.radians(ang)
+            p.drawLine(QPointF(18 + math.cos(rad) * 8, 18 + math.sin(rad) * 8),
+                       QPointF(18 + math.cos(rad) * 11, 18 + math.sin(rad) * 11))
+        p.drawEllipse(QPointF(18, 18), 11, 11)
+    p.end()
+    return QIcon(pm)
+
+
 class MainWindow(QMainWindow):
     NAV = [
         ("屏幕截取", "01"),
@@ -4530,8 +6093,9 @@ class MainWindow(QMainWindow):
         ("性能监控", "06"),
         ("远程控制", "07"),
         ("日志与终端", "08"),
-        ("局域网扫描", "09"),
-        ("设置与关于", "10"),
+        ("诊断采集", "09"),
+        ("局域网扫描", "10"),
+        ("设置与关于", "11"),
     ]
 
     def __init__(self):
@@ -4545,8 +6109,8 @@ class MainWindow(QMainWindow):
         self._conn_state = "idle"      # idle / ok / err
 
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
-        self.resize(1240, 800)
-        self.setMinimumSize(1060, 660)
+        self.resize(1280, 820)
+        self.setMinimumSize(1100, 680)
         icon = self._app_icon_pixmap(64)
         if not icon.isNull():
             self.setWindowIcon(QIcon(icon))
@@ -4565,11 +6129,13 @@ class MainWindow(QMainWindow):
         root.addWidget(self._build_body(), 1)
 
         self.status = self.statusBar()
-        self.status.setStyleSheet("background:#F3F5F9;color:#6B7280;")
+        self.status.setStyleSheet("QStatusBar{background:#FFFFFF;color:#94A3B8;}")
 
         self._apply_style()
         self.refresh_devices()
         QTimer.singleShot(300, self._update_adb_chip)
+        self._picker_open = False
+        QTimer.singleShot(900, self._maybe_startup_picker)
 
     # ---------- 顶部 ----------
     def _build_header(self):
@@ -4653,7 +6219,7 @@ class MainWindow(QMainWindow):
 
         lay.addStretch(1)
 
-        dev_lbl = QLabel("已连接设备")
+        dev_lbl = QLabel("ADB 设备")
         dev_lbl.setObjectName("FieldLabel")
         lay.addWidget(dev_lbl)
         self.device_combo = QComboBox()
@@ -4680,14 +6246,16 @@ class MainWindow(QMainWindow):
 
         side = QWidget()
         side.setObjectName("Sidebar")
-        side.setFixedWidth(200)
+        side.setFixedWidth(208)
         sl = QVBoxLayout(side)
         sl.setContentsMargins(0, 12, 0, 12)
         sl.setSpacing(2)
         self.nav = QListWidget()
         self.nav.setObjectName("NavList")
+        self.nav.setIconSize(QSize(18, 18))
         for name, _ in self.NAV:
-            item = QListWidgetItem(name)
+            item = QListWidgetItem(nav_icon(name), name)
+            item.setSizeHint(QSize(0, 42))
             self.nav.addItem(item)
         # 预留足够高度，避免样式表生效后条目被压缩出现滚动条
         self.nav.setMinimumHeight(44 * len(self.NAV) + 8)
@@ -4711,7 +6279,7 @@ class MainWindow(QMainWindow):
         self.pages = [
             ScreenshotPage(self), RecordPage(self), AppPage(self), FilePage(self),
             InfoPage(self), PerfPage(self), ControlPage(self), LogPage(self),
-            ScanPage(self), SettingsPage(self),
+            DiagnosticsPage(self), ScanPage(self), SettingsPage(self),
         ]
         self.pages_map = dict(zip([n for n, _ in self.NAV], self.pages))
         for p in self.pages:
@@ -4840,14 +6408,17 @@ class MainWindow(QMainWindow):
                     f"已连接 {target}，可进行截屏或其他操作。", "ok", 8000)
                 self.refresh_devices()
                 self.page("设备信息").refresh()
+                QTimer.singleShot(1800, self._remember_current_device)
             else:
                 self.connected = False
                 self.btn_disconnect.setEnabled(False)
                 self._conn_state = "err"
                 self._apply_conn_style()
                 self._update_device_chip()
+                err = explain_adb_error(msg)
                 self.banner.show_msg(
-                    f"连接失败：{msg}　|　请检查 IP / 网络 / 设备端是否开启 ADB 调试与网络调试。",
+                    f"连接失败：{err['title']} — {err['hint']}"
+                    + (f"（原始错误：{msg[:80]}）" if msg else ""),
                     "err", 12000)
 
         w = Worker(job)
@@ -4860,7 +6431,8 @@ class MainWindow(QMainWindow):
         self.set_busy(False)
         self._conn_state = "err"
         self._apply_conn_style()
-        self.banner.show_msg(f"连接异常：{exc}", "err", 8000)
+        err = explain_adb_error(str(exc))
+        self.banner.show_msg(f"连接异常：{err['title']} — {err['hint']}", "err", 8000)
 
     def disconnect_device(self):
         if not self.serial:
@@ -4909,6 +6481,7 @@ class MainWindow(QMainWindow):
         self.adb.serial = serial
         self.btn_disconnect.setEnabled(True)
         self._update_device_chip()
+        self._remember_device(serial, serial)
         self.banner.show_msg(f"已选择设备 {serial}", "ok", 4000)
 
     def pair_device(self):
@@ -4959,6 +6532,74 @@ class MainWindow(QMainWindow):
         self.goto_scan()
         self.page("局域网扫描").start_scan()
 
+    # ---------- 启动设备选择 ----------
+    def _maybe_startup_picker(self):
+        if "--render" in sys.argv or "--check" in sys.argv:
+            return
+        if not self.cfg["startup_scan"] or self._picker_open:
+            return
+        self.show_device_picker()
+
+    def show_device_picker(self):
+        if self._picker_open:
+            return
+        self._picker_open = True
+        try:
+            dlg = DevicePickerDialog(self)
+            dlg.exec()
+        finally:
+            self._picker_open = False
+
+    def connect_serial(self, serial: str):
+        """按 serial 连接/切换设备；USB 序列号直接选中，网络地址走 adb connect。"""
+        if not serial:
+            return
+        if ":" in serial:
+            host, _, port = serial.partition(":")
+            self.ip_input.set_value(host)
+            try:
+                self.ip_input.port.setValue(int(port or 5555))
+            except Exception:
+                pass
+            self.connect_device()
+            return
+        self.connected = True
+        self.serial = serial
+        self.adb.serial = serial
+        self.btn_disconnect.setEnabled(True)
+        self._conn_state = "ok"
+        self._apply_conn_style()
+        self._update_device_chip()
+        self.banner.show_msg(f"已选择 USB 设备 {serial}", "ok", 5000)
+        self.refresh_devices()
+        self.page("设备信息").refresh()
+        self._remember_device(serial, serial)
+
+    def _remember_device(self, serial: str, name: str = ""):
+        """记录最近连接设备，供启动选择框展示。"""
+        if not serial:
+            return
+        items = [x for x in (self.cfg["known_devices"] or [])
+                 if isinstance(x, dict) and x.get("serial") != serial]
+        items.insert(0, {
+            "serial": serial,
+            "name": sanitize_filename(name or serial),
+            "last": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
+        })
+        self.cfg["known_devices"] = items[:10]
+
+    def _remember_current_device(self):
+        if not self.serial:
+            return
+        name = self.serial
+        try:
+            val = self.page("设备信息").fields["设备型号"].text()
+            if val and val not in ("—", "读取中…"):
+                name = val
+        except Exception:
+            pass
+        self._remember_device(self.serial, name)
+
     # ---------- 历史 ----------
     def add_history(self, path):
         self._history.insert(0, path)
@@ -4977,6 +6618,10 @@ class MainWindow(QMainWindow):
             self.page("屏幕录制").stop_any()
         except Exception:
             pass
+        try:
+            self.page("诊断采集").stop_if_running()
+        except Exception:
+            pass
         self.cfg.save()
         super().closeEvent(event)
 
@@ -4985,88 +6630,126 @@ class MainWindow(QMainWindow):
 
 STYLE_SHEET = """
 * { font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif; font-size: 13px; color:#1F2937; }
-QMainWindow, QWidget#Central { background:#F3F5F9; }
+QMainWindow, QWidget#Central { background:#F6F8FB; }
+QDialog { background:#FFFFFF; }
 
-#HeaderBar { background:#1E2533; }
-#AppTitle { color:#FFFFFF; font-size:16px; font-weight:700; }
-#AppVer { color:#8A97AB; font-size:12px; }
-#AppMeta { color:#7C8AA0; font-size:12px; }
+#HeaderBar { background:#FFFFFF; border-bottom:1px solid #E6EBF2; }
+#AppTitle { color:#0F172A; font-size:16px; font-weight:700; }
+#AppVer { color:#2563EB; background:#EFF6FF; border-radius:8px; padding:2px 8px; font-size:11px; font-weight:600; }
+#AppMeta { color:#94A3B8; font-size:12px; }
 
-#ConnBar { background:#FFFFFF; border-bottom:1px solid #E3E8EF; }
-#Sidebar { background:#1E2533; border-right:1px solid #141A24; }
-#SideFoot { color:#6B7A90; font-size:11px; padding:0 16px; }
+#ConnBar { background:#FFFFFF; border-bottom:1px solid #E6EBF2; }
+#Sidebar { background:#FFFFFF; border-right:1px solid #E6EBF2; }
+#SideFoot { color:#94A3B8; font-size:11px; padding:0 12px; }
 
-QListWidget#NavList { background:transparent; border:none; outline:none; }
-QListWidget#NavList::item { color:#C3CDDC; padding:11px 18px; border:none; }
-QListWidget#NavList::item:hover { background:#29313F; color:#FFFFFF; }
-QListWidget#NavList::item:selected { background:#2563EB; color:#FFFFFF; font-weight:600; }
-
-QFrame#Card { background:#FFFFFF; border:1px solid #E3E8EF; border-radius:8px; }
-QLabel#CardTitle { font-size:14px; font-weight:700; color:#111827; }
-QLabel#FieldLabel { color:#6B7280; font-size:12px; }
-QLabel#Hint { color:#9AA3AF; font-size:12px; }
-QLabel#InfoValue { font-size:13px; color:#111827; }
-
-QLineEdit, QSpinBox, QComboBox {
-    background:#FFFFFF; border:1px solid #D8DEE7; border-radius:6px; padding:6px 10px; min-height:20px;
+QListWidget#NavList { background:transparent; border:none; outline:none; padding:4px 6px; }
+QListWidget#NavList::item {
+    color:#475569; padding:10px 12px; margin:2px 4px; border-radius:8px;
+    border-left:3px solid transparent;
 }
-QLineEdit:focus, QSpinBox:focus, QComboBox:focus { border:1px solid #2563EB; }
-QLineEdit:read-only { background:#F6F8FB; color:#4B5563; }
-QLineEdit#IPBox { font-size:15px; font-weight:600; text-align:center; padding:6px 0; }
-QLabel#IPDot { color:#9AA3AF; font-size:16px; font-weight:700; }
-QComboBox::drop-down { border:none; width:22px; }
-QComboBox QAbstractItemView { background:#FFFFFF; border:1px solid #D8DEE7; selection-background-color:#2563EB; }
+QListWidget#NavList::item:hover { background:#F8FAFC; color:#0F172A; }
+QListWidget#NavList::item:selected {
+    background:#EFF6FF; color:#1D4ED8; font-weight:600; border-left:3px solid #2563EB;
+}
+
+QFrame#Card { background:#FFFFFF; border:1px solid #E6EBF2; border-radius:12px; }
+QLabel#CardTitle { font-size:14px; font-weight:700; color:#0F172A; }
+QLabel#FieldLabel { color:#64748B; font-size:12px; }
+QLabel#Hint { color:#94A3B8; font-size:12px; }
+QLabel#InfoValue { font-size:13px; color:#0F172A; font-weight:500; }
+QLabel#DialogTitle { font-size:20px; font-weight:700; color:#0F172A; }
+
+QLineEdit, QSpinBox, QComboBox, QTimeEdit {
+    background:#FFFFFF; border:1px solid #DCE3EC; border-radius:8px;
+    padding:7px 10px; min-height:20px; selection-background-color:#BFDBFE;
+}
+QLineEdit:hover, QSpinBox:hover, QComboBox:hover, QTimeEdit:hover { border-color:#C7D2E2; }
+QLineEdit:focus, QSpinBox:focus, QComboBox:focus, QTimeEdit:focus { border:1px solid #2563EB; }
+QLineEdit:read-only { background:#F8FAFC; color:#475569; }
+QLineEdit#IPBox { font-size:15px; font-weight:600; text-align:center; padding:7px 0; }
+QLabel#IPDot { color:#94A3B8; font-size:16px; font-weight:700; }
+QSpinBox::up-button, QSpinBox::down-button, QTimeEdit::up-button, QTimeEdit::down-button {
+    width:0; height:0; border:none;
+}
+QComboBox::drop-down { border:none; width:24px; }
+QComboBox QAbstractItemView {
+    background:#FFFFFF; border:1px solid #DCE3EC; border-radius:8px;
+    selection-background-color:#EFF6FF; selection-color:#1D4ED8; padding:4px;
+}
+QCheckBox { spacing:8px; color:#334155; }
+QCheckBox::indicator { width:16px; height:16px; border:1px solid #CBD5E1; border-radius:4px; background:#FFFFFF; }
+QCheckBox::indicator:checked { background:#2563EB; border-color:#2563EB; }
 
 QPushButton {
-    background:#EEF1F6; border:1px solid #D8DEE7; border-radius:6px; padding:7px 14px; color:#1F2937;
+    background:#FFFFFF; border:1px solid #DCE3EC; border-radius:8px;
+    padding:7px 14px; color:#334155; font-weight:500;
 }
-QPushButton:hover { background:#E3E8EF; }
-QPushButton:pressed { background:#D6DDE7; }
-QPushButton:disabled { color:#AEB6C2; background:#F4F6F9; }
+QPushButton:hover { background:#F8FAFC; border-color:#C7D2E2; }
+QPushButton:pressed { background:#EEF2F7; }
+QPushButton:disabled { color:#B6C0CE; background:#F8FAFC; border-color:#E6EBF2; }
 QPushButton#PrimaryButton { background:#2563EB; border:1px solid #2563EB; color:#FFFFFF; font-weight:600; }
 QPushButton#PrimaryButton:hover { background:#1D4ED8; border-color:#1D4ED8; }
-QPushButton#PrimaryButton:disabled { background:#93B4F5; border-color:#93B4F5; color:#EEF3FE; }
+QPushButton#PrimaryButton:pressed { background:#1E40AF; }
+QPushButton#PrimaryButton:disabled { background:#9DBBF7; border-color:#9DBBF7; color:#F5F8FF; }
 QPushButton#GhostButton { background:#FFFFFF; }
-QPushButton#GhostButton:hover { background:#EFF3F9; }
+QPushButton#GhostButton:hover { background:#F8FAFC; }
+QPushButton#SoftButton { background:#F1F5F9; border-color:#F1F5F9; color:#334155; }
+QPushButton#SoftButton:hover { background:#E8EEF6; border-color:#E8EEF6; }
+QPushButton#DangerButton { background:#FEF2F2; border-color:#FECACA; color:#B91C1C; font-weight:600; }
+QPushButton#DangerButton:hover { background:#FEE2E2; border-color:#FCA5A5; }
 QPushButton#BigButton {
-    background:#2563EB; border:none; border-radius:8px; color:#FFFFFF; font-size:17px; font-weight:700;
+    background:#2563EB; border:none; border-radius:10px; color:#FFFFFF;
+    font-size:17px; font-weight:700;
 }
 QPushButton#BigButton:hover { background:#1D4ED8; }
-QPushButton#BigButton:disabled { background:#9BB8F3; }
+QPushButton#BigButton:disabled { background:#9DBBF7; }
 
-/* 遥控器十字方向键：按钮自绘，中心确定键为圆形 */
+/* 遥控器中心确定键 */
 QPushButton#DpadCenter {
     background:#2563EB; border:none; border-radius:25px; color:#FFFFFF;
     font-size:14px; font-weight:700;
 }
 QPushButton#DpadCenter:hover { background:#1D4ED8; }
-QPushButton#DpadCenter:pressed { background:#1A46BC; }
 
 QLabel#PreviewBox {
-    background:#F7F9FC; border:1px dashed #C9D3E0; border-radius:8px; color:#9AA3AF; font-size:14px;
+    background:#F8FAFC; border:1px dashed #CBD5E1; border-radius:10px;
+    color:#94A3B8; font-size:14px;
 }
 QPlainTextEdit#LogBox, QTextEdit#LogBox {
-    background:#0F1621; color:#C8D3E0; border:1px solid #1E2533; border-radius:6px;
-    font-family:Consolas, "Courier New", monospace; font-size:12px;
+    background:#0B1220; color:#CBD5E1; border:1px solid #1E293B; border-radius:8px;
+    font-family:Consolas, "Courier New", monospace; font-size:12px; padding:6px;
 }
 
-QTableWidget { background:#FFFFFF; border:1px solid #E3E8EF; border-radius:6px; gridline-color:#EFF2F6; }
-QHeaderView::section { background:#F7F9FC; color:#6B7280; border:none; border-bottom:1px solid #E3E8EF; padding:7px; }
-QTableWidget::item { padding:5px 6px; }
-QTableWidget::item:selected { background:#DBEAFE; color:#1F2937; }
+QTableWidget {
+    background:#FFFFFF; border:1px solid #E6EBF2; border-radius:10px;
+    gridline-color:#F1F5F9; alternate-background-color:#FBFCFE;
+}
+QHeaderView::section {
+    background:#F8FAFC; color:#64748B; border:none; border-bottom:1px solid #E6EBF2;
+    padding:8px 8px; font-weight:600;
+}
+QTableWidget::item { padding:6px; }
+QTableWidget::item:selected { background:#EAF2FF; color:#0F172A; }
 
-QFrame#MetricCard { background:#FFFFFF; border:1px solid #E3E8EF; border-radius:8px; }
-QLabel#MetricName { color:#6B7280; font-size:12px; }
-QLabel#MetricValue { font-size:24px; font-weight:700; }
-QLabel#MetricSub { color:#9AA3AF; font-size:11px; }
+QFrame#MetricCard { background:#FFFFFF; border:1px solid #E6EBF2; border-radius:12px; }
+QLabel#MetricName { color:#64748B; font-size:12px; }
+QLabel#MetricValue { font-size:24px; font-weight:700; color:#0F172A; }
+QLabel#MetricSub { color:#94A3B8; font-size:11px; }
 
-QProgressBar { border:1px solid #E3E8EF; border-radius:4px; background:#F3F5F9; text-align:center; height:16px; }
-QProgressBar::chunk { background:#2563EB; border-radius:3px; }
-QStatusBar { border-top:1px solid #E3E8EF; }
-QScrollBar:vertical { background:transparent; width:10px; }
-QScrollBar::handle:vertical { background:#C9D3E0; border-radius:5px; min-height:30px; }
+QProgressBar {
+    border:1px solid #E6EBF2; border-radius:6px; background:#F1F5F9;
+    text-align:center; height:16px; color:#475569;
+}
+QProgressBar::chunk { background:#2563EB; border-radius:5px; }
+QStatusBar { border-top:1px solid #E6EBF2; background:#FFFFFF; color:#94A3B8; }
+QScrollBar:vertical { background:transparent; width:10px; margin:2px; }
+QScrollBar::handle:vertical { background:#CBD5E1; border-radius:5px; min-height:32px; }
+QScrollBar::handle:vertical:hover { background:#94A3B8; }
 QScrollBar::add-line, QScrollBar::sub-line { height:0; width:0; }
-QToolTip { background:#1E2533; color:#FFFFFF; border:none; padding:5px 8px; border-radius:4px; }
+QScrollBar:horizontal { background:transparent; height:10px; margin:2px; }
+QScrollBar::handle:horizontal { background:#CBD5E1; border-radius:5px; min-width:32px; }
+QSplitter::handle { background:#EEF2F7; }
+QToolTip { background:#0F172A; color:#FFFFFF; border:none; padding:6px 9px; border-radius:6px; }
 """
 
 
@@ -5336,7 +7019,8 @@ def main():
         time.sleep(0.4)
         app.processEvents()
         titles = ["屏幕截取", "屏幕录制", "应用管理", "文件传输", "设备信息",
-                  "性能监控", "远程控制", "日志与终端", "局域网扫描", "设置与关于"]
+                  "性能监控", "远程控制", "日志与终端", "诊断采集",
+                  "局域网扫描", "设置与关于"]
         for i in range(len(win.pages)):
             win.nav.setCurrentRow(i)
             app.processEvents()
