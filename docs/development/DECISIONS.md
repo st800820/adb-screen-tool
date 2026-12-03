@@ -673,3 +673,37 @@ APK 无效/未签名/test-only、系统限制安装等；`InstallConflictDialog`
 `device_name_from_props()` 依次取 `ro.product.model` / `device` / `name` / `brand`，
 再做 Windows 非法字符清理。JSON 含 `app/version/exported_at/serial/device_name/fields/raw_props`，
 便于归档比对；txt 报告保留原有可读格式。
+
+## D-053　应用显示名称改为「解析 APK 资源表」而非调用设备命令
+
+**日期**：2026-12-03　**状态**：已采纳
+
+实测 `pm list packages`、`dumpsys package`、`dumpsys package --checkin` 均不含应用显示名称（label 存在于
+`resources.arsc`），设备端也没有 aapt/unzip 可用。三个候选：
+
+| 方案 | 代价 | 结论 |
+|---|---|---|
+| 打包 aapt.exe + 拉回整包解析 | aapt 约 1MB；每个 APK 数十 MB，381 包不可行 | 否 |
+| app_process + 自建 dex（参考软件做法） | 需 Android 构建工具链，机型兼容性差，增加运行时风险 | 否 |
+| **纯 Python 解析 AXML/ARSC + 按字节范围 dd** | 每包约 200~400KB 传输；解析代码约 300 行 | **采纳** |
+
+按 4096 对齐读取、Python 侧切片；`tail -c` 省掉 stat；结果按「包名+路径」缓存到 `app_labels.json`，
+只缓存真实解析成功的名称（失败回退 APK 文件名，不写缓存以便下次重试）。`android` 包（framework-res 的
+arsc 超 10MB）直接返回「Android 系统」，避免一次 30 秒的传输。
+
+## D-054　应用列表取消独立「类型」列
+
+**日期**：2026-12-03　**状态**：已采纳
+
+新增「应用名称」「状态」后共 7 列，在 1024 宽内容区放不下；Qt 的 Stretch 列会被挤到 30px，出现
+「状态列 292px / 路径列 30px」的错乱。取舍：取消「类型」列（系统/用户信息在「用途分析」文案里已体现），
+状态与卸载建议设固定宽并缩短文案（前台/后台/未运行、可安全卸载），其余列按剩余宽度等比压缩。
+实测 1280 窗口下六列全部完整可读。
+
+## D-055　启动扫描只列不连
+
+**日期**：2026-12-03　**状态**：已采纳
+
+启动自动扫描原先会对接探测到的每台 5555 主机执行 `adb connect` 并读属性。局域网内开放 5555 的设备
+可能属于他人，自动连接既越界，也会把用户设备列表搞乱。改为**仅探测端口**、状态标「端口开放」，
+用户双击或选中后点【连接】才真正连接；代价是列表中暂时看不到型号（连接后才回填）。
