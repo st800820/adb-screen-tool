@@ -61,7 +61,7 @@ except Exception:  # pragma: no cover
 
 
 APP_NAME = "ADB Screen Tool"
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.8.0"
 APP_AUTHOR = "涛声依旧"
 APP_EMAIL = "st800820@gmail.com"
 APP_REPO = "https://github.com/st800820/adb-screen-tool"
@@ -164,7 +164,9 @@ class Config:
         "startup_scan": True,      # 启动后自动扫描当前网段并弹出设备选择
         "known_devices": [],       # [{"serial": "...", "name": "...", "last": "..."}]
         # 遥控器应用启动预设
-        "app_presets": [],         # [{"name": "...", "pkg": "..."}]
+        "app_presets": [],         # [{"name": "...", "pkg": "...", "autostart": false}]
+        # 遥控器按键宏（录制遥控器按键序列，可原节奏回放）
+        "key_macros": [],          # [{"name": "...", "steps": [{"code": "DPAD_DOWN", "gap": 800}]}]
     }
 
     def __init__(self):
@@ -4850,7 +4852,7 @@ class RoundRemote(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedSize(300, 300)
+        self.setFixedSize(190, 190)
         self.setCursor(Qt.PointingHandCursor)
         self._hover = ""
         self._pressed = ""
@@ -4860,12 +4862,13 @@ class RoundRemote(QWidget):
         self._armed = False
 
     def _hit(self, pos) -> str:
+        k = self.width() / 300.0          # 视口按 300 设计，实际可缩小
         cx, cy = self.width() / 2, self.height() / 2
         dx, dy = pos.x() - cx, pos.y() - cy
         dist = math.hypot(dx, dy)
-        if dist <= 48:
+        if dist <= 48 * k:
             return "OK"
-        if dist > 138:
+        if dist > 138 * k:
             return ""
         ang = math.degrees(math.atan2(dy, dx))
         if -135 <= ang < -45:
@@ -4917,7 +4920,9 @@ class RoundRemote(QWidget):
     def paintEvent(self, _e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        w = self.width()
+        # 统一按 300×300 的坐标系绘制，再整体缩放，缩小后线宽/字号等比变小
+        p.scale(self.width() / 300.0, self.height() / 300.0)
+        w = 300
         cx = cy = w / 2
 
         # 外圈：浅灰底盘 + 白色内盘
@@ -5025,121 +5030,6 @@ class DpadButton(QPushButton):
         p.drawPolygon(tri)
 
 
-class AutomationStepDialog(QDialog):
-    """自动化步骤编辑：启动应用 / 等待 / 按键 / 点击。"""
-
-    TYPES = ("启动应用", "等待", "按键", "点击")
-    KEYS = ("返回", "主页", "菜单", "最近任务", "确定", "上", "下", "左", "右",
-            "音量+", "音量−", "静音", "电源", "播放/暂停")
-
-    def __init__(self, parent, apps, step=None):
-        super().__init__(parent)
-        self.setWindowTitle("自动化步骤")
-        self.setMinimumWidth(420)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(18, 16, 18, 14)
-        lay.setSpacing(10)
-
-        form = QFormLayout()
-        form.setSpacing(8)
-        self.type_combo = QComboBox()
-        self.type_combo.addItems(self.TYPES)
-        form.addRow("步骤类型", self.type_combo)
-
-        self.app_combo = QComboBox()
-        for name, pkg in apps:
-            self.app_combo.addItem(f"{name}  ·  {pkg}", pkg)
-        form.addRow("应用", self.app_combo)
-
-        self.seconds = QSpinBox()
-        self.seconds.setRange(1, 600)
-        self.seconds.setValue(3)
-        self.seconds.setSuffix(" 秒")
-        form.addRow("等待时长", self.seconds)
-
-        self.key_combo = QComboBox()
-        self.key_combo.addItems(self.KEYS)
-        form.addRow("按键", self.key_combo)
-
-        xy = QHBoxLayout()
-        self.x_spin = QSpinBox()
-        self.x_spin.setRange(0, 9999)
-        self.x_spin.setValue(500)
-        self.y_spin = QSpinBox()
-        self.y_spin.setRange(0, 9999)
-        self.y_spin.setValue(500)
-        xy.addWidget(QLabel("X"))
-        xy.addWidget(self.x_spin)
-        xy.addWidget(QLabel("Y"))
-        xy.addWidget(self.y_spin)
-        xy.addStretch(1)
-        wrap = QWidget()
-        wrap.setLayout(xy)
-        form.addRow("点击坐标", wrap)
-        lay.addLayout(form)
-
-        btns = QHBoxLayout()
-        btns.addStretch(1)
-        cancel = QPushButton("取消")
-        cancel.setObjectName("GhostButton")
-        cancel.clicked.connect(self.reject)
-        ok = QPushButton("确定")
-        ok.setObjectName("PrimaryButton")
-        ok.clicked.connect(self.accept)
-        btns.addWidget(cancel)
-        btns.addWidget(ok)
-        lay.addLayout(btns)
-
-        if step:
-            idx = self.TYPES.index(step.get("type", "启动应用")) if step.get("type") in self.TYPES else 0
-            self.type_combo.setCurrentIndex(idx)
-            pkg = step.get("pkg", "")
-            for i in range(self.app_combo.count()):
-                if self.app_combo.itemData(i) == pkg:
-                    self.app_combo.setCurrentIndex(i)
-                    break
-            self.seconds.setValue(int(step.get("seconds", 3)))
-            if step.get("key") in self.KEYS:
-                self.key_combo.setCurrentText(step["key"])
-            self.x_spin.setValue(int(step.get("x", 500)))
-            self.y_spin.setValue(int(step.get("y", 500)))
-        self.type_combo.currentTextChanged.connect(self._sync)
-        self._sync(self.type_combo.currentText())
-
-    def _sync(self, kind):
-        self.app_combo.setEnabled(kind == "启动应用")
-        self.seconds.setEnabled(kind == "等待")
-        self.key_combo.setEnabled(kind == "按键")
-        self.x_spin.setEnabled(kind == "点击")
-        self.y_spin.setEnabled(kind == "点击")
-
-    def value(self):
-        kind = self.type_combo.currentText()
-        step = {"type": kind}
-        if kind == "启动应用":
-            step["pkg"] = self.app_combo.currentData() or ""
-            step["name"] = self.app_combo.currentText().split("  ·  ")[0]
-        elif kind == "等待":
-            step["seconds"] = self.seconds.value()
-        elif kind == "按键":
-            step["key"] = self.key_combo.currentText()
-        else:
-            step["x"] = self.x_spin.value()
-            step["y"] = self.y_spin.value()
-        return step
-
-    def describe(self):
-        step = self.value()
-        kind = step["type"]
-        if kind == "启动应用":
-            return f"启动 {step.get('name') or step.get('pkg')}"
-        if kind == "等待":
-            return f"等待 {step.get('seconds')} 秒"
-        if kind == "按键":
-            return f"按 {step.get('key')} 键"
-        return f"点击 ({step.get('x')}, {step.get('y')})"
-
-
 class ControlPage(BasePage):
     """远程控制 + 文件传输 + 我的应用 + 应用预设 + 自动化。
 
@@ -5161,10 +5051,8 @@ class ControlPage(BasePage):
     def __init__(self, main):
         super().__init__(main)
         self._apps = []          # [(name, pkg)]
-        self._auto_index = 0
-        self._auto_timer = QTimer(self)
-        self._auto_timer.setSingleShot(True)
-        self._auto_timer.timeout.connect(self._auto_next)
+        self._macro_rec = False
+        self._macro_buf = []
 
         root = QHBoxLayout(self)
         root.setContentsMargins(16, 16, 16, 16)
@@ -5177,9 +5065,7 @@ class ControlPage(BasePage):
         llay.setSpacing(14)
 
         remote = Card("遥控器")
-        tip = QLabel("方向键长按连发 · 中心 OK 确认")
-        tip.setObjectName("Hint")
-        remote.add(tip)
+        remote.add(self._hint("方向键长按连发 · 中心 OK 确认"))
         self.pad = RoundRemote()
         self.pad.key_pressed.connect(lambda c: self.key(c, quiet=True))
         pad_row = QHBoxLayout()
@@ -5189,11 +5075,11 @@ class ControlPage(BasePage):
         remote.add_layout(pad_row)
 
         fn = QGridLayout()
-        fn.setSpacing(7)
+        fn.setSpacing(6)
         for i, (text, code) in enumerate(self.KEYS):
             b = QPushButton(text)
             b.setObjectName("SoftButton")
-            b.setMinimumHeight(32)
+            b.setMinimumHeight(28)
             b.setCursor(Qt.PointingHandCursor)
             b.clicked.connect(lambda _=False, c=code: self.key(c))
             fn.addWidget(b, i // 4, i % 4)
@@ -5321,49 +5207,94 @@ class ControlPage(BasePage):
         preset.add_layout(prow)
         side.addWidget(preset)
 
-        # ---- 自动化 ----
-        auto = Card("自动化")
-        auto.add(self._hint("把常用操作串成序列：启动应用 → 等待 → 按键/点击。"
-                            "适合开机后自动进入某个页面、循环切换频道等重复操作。"))
-        self.auto_table = QTableWidget(0, 2)
-        self.auto_table.setHorizontalHeaderLabels(["#", "步骤"])
-        oh = self.auto_table.horizontalHeader()
-        oh.setHighlightSections(False)
-        oh.setSectionResizeMode(0, QHeaderView.Fixed)
-        oh.setSectionResizeMode(1, QHeaderView.Stretch)
-        self.auto_table.setColumnWidth(0, 46)
-        self.auto_table.verticalHeader().setVisible(False)
-        self.auto_table.verticalHeader().setDefaultSectionSize(28)
-        self.auto_table.setSelectionBehavior(QTableWidget.SelectRows)
-        self.auto_table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.auto_table.setMinimumHeight(120)
-        auto.add(self.auto_table)
-        orow = QHBoxLayout()
-        for text, fn, kind in (("添加步骤", self.add_step, "SoftButton"),
-                               ("删除", self.remove_step, "GhostButton"),
-                               ("上移", lambda: self.move_step(-1), "GhostButton"),
-                               ("下移", lambda: self.move_step(1), "GhostButton")):
+        # ---- 快捷操作 ----
+        quick = Card("快捷操作")
+        quick.add(self._hint("电视/盒子的高频维护动作，一次点击完成；结果会显示在下方状态行。"))
+        q1 = QHBoxLayout()
+        for text, fn, tip in (
+                ("清理后台", self.quick_clean_background,
+                 "对所有第三方应用执行 am force-stop（跳过当前前台应用），并对比清理前后的可用内存"),
+                ("清理缓存", self.quick_trim_caches,
+                 "pm trim-caches：清空各应用缓存文件，不影响账号登录状态"),
+                ("唤醒屏幕", lambda: self.key("KEYCODE_WAKEUP"), "发送 KEYCODE_WAKEUP"),
+                ("息屏", lambda: self.key("KEYCODE_SLEEP"),
+                 "发送 KEYCODE_SLEEP（部分机型不支持）")):
+            b = QPushButton(text)
+            b.setObjectName("SoftButton")
+            b.setMinimumHeight(30)
+            b.setToolTip(tip)
+            b.clicked.connect(fn)
+            q1.addWidget(b)
+        quick.add_layout(q1)
+        q2 = QHBoxLayout()
+        for text, fn in (("回到桌面", lambda: self.key("HOME")),
+                         ("静音", self.quick_mute),
+                         ("打开设置", self.quick_open_settings),
+                         ("看当前前台", self.quick_show_activity)):
+            b = QPushButton(text)
+            b.setObjectName("GhostButton")
+            b.setMinimumHeight(32)
+            b.clicked.connect(fn)
+            q2.addWidget(b)
+        quick.add_layout(q2)
+        self.quick_status = QLabel("—")
+        self.quick_status.setObjectName("Hint")
+        self.quick_status.setWordWrap(True)
+        quick.add(self.quick_status)
+        side.addWidget(quick)
+
+        # ---- 按键宏 ----
+        macro = Card("按键宏")
+        macro.add(self._hint("点「开始录制」后，在本页遥控器上按键会被记录下来（含间隔）；"
+                             "「停止并保存」命名保存，之后可按原节奏回放。"
+                             "适合把「进设置 → 关掉某个开关」这类多步操作固化下来。"))
+        self.macro_table = QTableWidget(0, 2)
+        self.macro_table.setHorizontalHeaderLabels(["名称", "步数"])
+        mh = self.macro_table.horizontalHeader()
+        mh.setHighlightSections(False)
+        mh.setSectionResizeMode(0, QHeaderView.Stretch)
+        mh.setSectionResizeMode(1, QHeaderView.Fixed)
+        self.macro_table.setColumnWidth(1, 72)
+        self.macro_table.verticalHeader().setVisible(False)
+        self.macro_table.verticalHeader().setDefaultSectionSize(28)
+        self.macro_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.macro_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.macro_table.setMinimumHeight(110)
+        self.macro_table.cellDoubleClicked.connect(lambda *_: self.play_macro())
+        macro.add(self.macro_table)
+        mrow = QHBoxLayout()
+        self.btn_macro_rec = QPushButton("开始录制")
+        self.btn_macro_rec.setObjectName("PrimaryButton")
+        self.btn_macro_rec.clicked.connect(self.start_macro)
+        self.btn_macro_save = QPushButton("停止并保存")
+        self.btn_macro_save.setObjectName("SoftButton")
+        self.btn_macro_save.setEnabled(False)
+        self.btn_macro_save.clicked.connect(self.stop_macro)
+        mrow.addWidget(self.btn_macro_rec)
+        mrow.addWidget(self.btn_macro_save)
+        mrow.addStretch(1)
+        macro.add_layout(mrow)
+        mrow2 = QHBoxLayout()
+        for text, fn, kind in (("回放", self.play_macro, "SoftButton"),
+                               ("删除", self.delete_macro, "GhostButton")):
             b = QPushButton(text)
             b.setObjectName(kind)
             b.clicked.connect(fn)
-            orow.addWidget(b)
-        orow.addStretch(1)
-        self.btn_run = QPushButton("运行序列")
-        self.btn_run.setObjectName("PrimaryButton")
-        self.btn_run.clicked.connect(self.run_sequence)
-        orow.addWidget(self.btn_run)
-        auto.add_layout(orow)
-        self.auto_status = QLabel("尚未运行")
-        self.auto_status.setObjectName("Hint")
-        auto.add(self.auto_status)
-        side.addWidget(auto)
+            mrow2.addWidget(b)
+        mrow2.addStretch(1)
+        macro.add_layout(mrow2)
+        self.macro_status = QLabel("尚未录制")
+        self.macro_status.setObjectName("Hint")
+        self.macro_status.setWordWrap(True)
+        macro.add(self.macro_status)
+        side.addWidget(macro)
         side.addStretch(1)
 
         scroll.setWidget(holder)
         root.addWidget(scroll, 1)
 
         self.refresh_presets()
-        self.refresh_steps()
+        self.refresh_macros()
 
     # ---------- 小工具 ----------
     @staticmethod
@@ -5390,6 +5321,13 @@ class ControlPage(BasePage):
         if not self.require_device():
             return
         self.adb.shell(f"input keyevent {code}")
+        if getattr(self, "_macro_rec", False):
+            now = time.time()
+            gap = int((now - getattr(self, "_macro_last", now)) * 1000)
+            self._macro_buf.append({"code": code, "gap": max(120, min(gap, 10000))})
+            self._macro_last = now
+            self.macro_status.setText(
+                f"录制中：已记录 {len(self._macro_buf)} 步（点「停止并保存」结束）")
         if not quiet:
             self.main.banner.show_msg(f"已发送按键：{code}", "ok", 2000)
 
@@ -5671,129 +5609,207 @@ class ControlPage(BasePage):
         if ok:
             QTimer.singleShot(600, self.refresh_foreground)
 
-    # ---------- 自动化 ----------
-    def _steps(self):
-        data = self.main.cfg["automation_steps"] or []
-        return [s for s in data if isinstance(s, dict)]
+    # ---------- 快捷操作 ----------
+    def _mem_available(self):
+        """可用内存：优先 MemAvailable；旧内核（如 Android 6 的 3.10）没有这一项，
+        退回 MemFree + Cached，口径略保守但不会显示 0。"""
+        free = cached = total = 0
+        avail = 0
+        try:
+            for line in self.adb.shell("cat /proc/meminfo").splitlines():
+                parts = line.split()
+                if len(parts) < 2 or not parts[1].isdigit():
+                    continue
+                key, val = parts[0].rstrip(":"), int(parts[1]) * 1024
+                if key == "MemAvailable":
+                    avail = val
+                elif key == "MemFree":
+                    free = val
+                elif key in ("Cached", "SReclaimable"):
+                    cached += val
+                elif key == "MemTotal":
+                    total = val
+        except Exception:
+            pass
+        if avail:
+            return avail
+        return min(total, free + cached) if total else free
 
-    def refresh_steps(self):
-        steps = self._steps()
-        table = self.auto_table
-        table.setRowCount(len(steps))
-        for i, step in enumerate(steps):
-            it0 = QTableWidgetItem(str(i + 1))
-            it0.setTextAlignment(Qt.AlignCenter)
-            it1 = QTableWidgetItem(self._describe(step))
-            table.setItem(i, 0, it0)
-            table.setItem(i, 1, it1)
-
-    @staticmethod
-    def _describe(step):
-        kind = step.get("type", "")
-        if kind == "启动应用":
-            return f"启动应用　{step.get('name') or step.get('pkg', '')}"
-        if kind == "等待":
-            return f"等待 {step.get('seconds', 0)} 秒"
-        if kind == "按键":
-            return f"按「{step.get('key', '')}」键"
-        if kind == "点击":
-            return f"点击坐标 ({step.get('x')}, {step.get('y')})"
-        return str(step)
-
-    def add_step(self):
-        if not self._apps:
-            self.refresh_apps()
-        dlg = AutomationStepDialog(self, self._apps)
-        if dlg.exec() != QDialog.Accepted:
-            return
-        steps = self._steps() + [dlg.value()]
-        self.main.cfg["automation_steps"] = steps
-        self.refresh_steps()
-
-    def remove_step(self):
-        items = self.auto_table.selectedItems()
-        if not items:
-            return
-        idx = items[0].row()
-        steps = self._steps()
-        if 0 <= idx < len(steps):
-            steps.pop(idx)
-            self.main.cfg["automation_steps"] = steps
-            self.refresh_steps()
-
-    def move_step(self, delta):
-        items = self.auto_table.selectedItems()
-        if not items:
-            return
-        idx = items[0].row()
-        steps = self._steps()
-        new = idx + delta
-        if 0 <= new < len(steps):
-            steps[idx], steps[new] = steps[new], steps[idx]
-            self.main.cfg["automation_steps"] = steps
-            self.refresh_steps()
-            self.auto_table.selectRow(new)
-
-    def run_sequence(self):
+    def quick_clean_background(self):
+        """结束所有第三方应用的进程（跳过当前前台），并对比清理前后的可用内存。"""
         if not self.require_device():
             return
-        if self._auto_timer.isActive():
-            self._auto_timer.stop()
-            self.auto_status.setText("序列已停止")
-            self.btn_run.setText("运行序列")
-            return
-        steps = self._steps()
-        if not steps:
-            QMessageBox.information(self, "提示", "请先添加自动化步骤。")
-            return
-        self._auto_steps = steps
-        self._auto_index = 0
-        self.btn_run.setText("停止序列")
-        self.auto_status.setText(f"运行中… 0/{len(steps)}")
-        self._auto_next()
+        self.quick_status.setText("正在清理后台应用…")
 
-    def _auto_next(self):
-        steps = getattr(self, "_auto_steps", [])
-        i = self._auto_index
+        def job():
+            before = self._mem_available()
+            try:
+                fg = self.adb.foreground_activity()[0]
+            except Exception:
+                fg = ""
+            out = self.adb.shell("pm list packages -3")
+            pkgs = [l.strip()[len("package:"):] for l in out.splitlines()
+                    if l.strip().startswith("package:")]
+            done = 0
+            for pkg in pkgs:
+                if pkg == fg:
+                    continue
+                try:
+                    self.adb.shell(f"am force-stop {pkg}", timeout=15)
+                    done += 1
+                except Exception:
+                    pass
+            return done, len(pkgs), fg, before, self._mem_available()
+
+        def done(res):
+            n, total, fg, before, after = res
+            saved = max(0, after - before)
+            skip = f"（跳过前台 {fg}）" if fg else ""
+            self.quick_status.setText(
+                f"已结束 {n}/{total} 个第三方应用{skip}；可用内存 "
+                f"{before / 1073741824:.2f} → {after / 1073741824:.2f} GB"
+                + (f"，释放 {saved / 1048576:.0f} MB" if saved else ""))
+
+        self.worker(job, on_done=done,
+                    on_fail=lambda e: self.quick_status.setText(f"清理失败：{e}"))
+
+    def quick_trim_caches(self):
+        if not self.require_device():
+            return
+        self.quick_status.setText("正在清理应用缓存…")
+
+        def job():
+            before = self._mem_available()
+            out = self.adb.shell("pm trim-caches 999G", timeout=90)
+            return out.strip(), before, self._mem_available()
+
+        def done(res):
+            out, before, after = res
+            self.quick_status.setText(
+                f"缓存清理完成（{out[:60] or '无输出'}）；可用内存 "
+                f"{before / 1073741824:.2f} → {after / 1073741824:.2f} GB")
+
+        self.worker(job, on_done=done,
+                    on_fail=lambda e: self.quick_status.setText(f"清理缓存失败：{e}"))
+
+    def quick_mute(self):
+        if not self.require_device():
+            return
+        self.adb.shell("input keyevent 164")
+        self.quick_status.setText("已发送静音键（VOLUME_MUTE）")
+
+    def quick_open_settings(self):
+        if not self.require_device():
+            return
+        out = self.adb.shell("am start -a android.settings.SETTINGS")
+        ok = "Error" not in out and "Exception" not in out
+        self.quick_status.setText(
+            "已在设备上打开系统设置" if ok else (out.strip()[:100] or "打开设置失败"))
+
+    def quick_show_activity(self):
+        if not self.require_device():
+            return
+        pkg, act = self.adb.foreground_activity()
+        self.fg_pkg.setText(pkg or "未获取")
+        self.fg_act.setText(act or "—")
+        self.quick_status.setText(f"当前前台：{pkg or '未获取'}　{act or ''}".strip())
+
+    # ---------- 按键宏 ----------
+    def _macros(self):
+        data = self.main.cfg["key_macros"] or []
+        return [m for m in data if isinstance(m, dict) and m.get("steps")]
+
+    def refresh_macros(self):
+        rows = self._macros()
+        table = self.macro_table
+        table.setRowCount(len(rows))
+        for i, m in enumerate(rows):
+            it0 = QTableWidgetItem(m.get("name") or f"宏 {i + 1}")
+            it1 = QTableWidgetItem(str(len(m["steps"])))
+            it1.setTextAlignment(Qt.AlignCenter)
+            table.setItem(i, 0, it0)
+            table.setItem(i, 1, it1)
+        self.macro_status.setText(
+            "尚未录制" if not rows
+            else f"已保存 {len(rows)} 个宏；选中后点「回放」，双击行也可回放。")
+
+    def start_macro(self):
+        if not self.require_device():
+            return
+        self._macro_buf = []
+        self._macro_rec = True
+        self._macro_last = time.time()
+        self.btn_macro_rec.setEnabled(False)
+        self.btn_macro_save.setEnabled(True)
+        self.macro_status.setText("录制中：请在遥控器上按键（方向键与功能键都会记录）…")
+
+    def stop_macro(self):
+        self._macro_rec = False
+        self.btn_macro_rec.setEnabled(True)
+        self.btn_macro_save.setEnabled(False)
+        buf = getattr(self, "_macro_buf", [])
+        if not buf:
+            self.macro_status.setText("本次没有记录到按键")
+            return
+        name, ok = QInputDialog.getText(self, "保存按键宏",
+                                        f"已记录 {len(buf)} 步，命名为：",
+                                        text=f"宏 {len(self._macros()) + 1}")
+        if not ok or not name.strip():
+            self.macro_status.setText("已取消保存")
+            return
+        macros = self._macros()
+        macros.append({"name": name.strip(), "steps": buf})
+        self.main.cfg["key_macros"] = macros
+        self.refresh_macros()
+
+    def _selected_macro(self):
+        items = self.macro_table.selectedItems()
+        return -1 if not items else items[0].row()
+
+    def play_macro(self):
+        idx = self._selected_macro()
+        if idx < 0:
+            QMessageBox.information(self, "提示", "请先选择一个宏（单击该行）。")
+            return
+        if not self.require_device():
+            return
+        macro = self._macros()[idx]
+        self._play_steps = list(macro["steps"])
+        self._play_index = 0
+        self.macro_status.setText(f"回放中：{macro.get('name')}")
+        QTimer.singleShot(150, self._play_next)
+
+    def _play_next(self):
+        steps = getattr(self, "_play_steps", [])
+        i = getattr(self, "_play_index", 0)
         if i >= len(steps):
-            self.auto_status.setText(f"序列完成，共 {len(steps)} 步")
-            self.btn_run.setText("运行序列")
+            self.macro_status.setText(f"回放完成，共 {len(steps)} 步")
             return
         step = steps[i]
-        self._auto_index = i + 1
-        self.auto_status.setText(f"运行中… {i + 1}/{len(steps)}　{self._describe(step)}")
-        delay = 700
+        self._play_index = i + 1
         try:
-            kind = step.get("type")
-            if kind == "启动应用":
-                pkg = step.get("pkg", "")
-                if pkg:
-                    self.adb.shell(
-                        f"monkey -p {pkg} -c android.intent.category.LAUNCHER 1")
-                delay = 1500
-            elif kind == "等待":
-                delay = int(step.get("seconds", 1)) * 1000
-            elif kind == "按键":
-                self.key(map_key(step.get("key", "")), quiet=True)
-            elif kind == "点击":
-                self.tap(int(step.get("x", 0)), int(step.get("y", 0)))
+            self.key(step.get("code", "BACK"), quiet=True)
         except Exception as exc:
-            self.auto_status.setText(f"第 {i + 1} 步执行失败：{exc}")
-            self.btn_run.setText("运行序列")
+            self.macro_status.setText(f"回放失败：{exc}")
             return
-        self._auto_timer.start(max(300, delay))
+        if self._play_index >= len(steps):
+            self.macro_status.setText(f"回放完成，共 {len(steps)} 步")
+            return
+        gap = steps[self._play_index].get("gap", 400)
+        QTimer.singleShot(max(120, min(int(gap), 10000)), self._play_next)
 
+    def delete_macro(self):
+        idx = self._selected_macro()
+        if idx < 0:
+            return
+        macros = self._macros()
+        name = macros[idx].get("name", "")
+        if QMessageBox.question(self, "删除宏", f"删除「{name}」？") != QMessageBox.Yes:
+            return
+        macros.pop(idx)
+        self.main.cfg["key_macros"] = macros
+        self.refresh_macros()
 
-def map_key(name: str) -> str:
-    """中文按键名 → Android keycode。"""
-    table = {
-        "返回": "BACK", "主页": "HOME", "菜单": "MENU", "最近任务": "APP_SWITCH",
-        "确定": "DPAD_CENTER", "上": "DPAD_UP", "下": "DPAD_DOWN",
-        "左": "DPAD_LEFT", "右": "DPAD_RIGHT", "音量+": "VOLUME_UP",
-        "音量−": "VOLUME_DOWN", "静音": "VOLUME_MUTE", "电源": "POWER",
-        "播放/暂停": "MEDIA_PLAY_PAUSE",
-    }
-    return table.get(name, "DPAD_CENTER")
 
 
 # ---------------------------------------------------------------- 诊断采集页
@@ -5829,7 +5845,14 @@ class DiagnosticsPage(BasePage):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 16, 16, 16)
-        root.setSpacing(14)
+        root.setSpacing(0)
+
+        split = QSplitter(Qt.Horizontal)
+        split.setChildrenCollapsible(False)
+        left = QWidget()
+        llay = QVBoxLayout(left)
+        llay.setContentsMargins(0, 0, 14, 0)
+        llay.setSpacing(14)
 
         top = Card("诊断采集")
         row1 = QHBoxLayout()
@@ -5893,11 +5916,9 @@ class DiagnosticsPage(BasePage):
         self.status.setObjectName("Hint")
         self.status.setWordWrap(True)
         top.add(self.status)
-        root.addWidget(top)
+        llay.addWidget(top)
 
-        split = QSplitter(Qt.Horizontal)
-
-        # ---- 左：日志 / 终端（合并原「日志与终端」页）----
+        # ---- 左：采集日志 / 终端（合并原「日志与终端」页）----
         log_card = Card("采集日志")
         self.lbl_live = QLabel("等待开始…")
         self.lbl_live.setObjectName("Hint")
@@ -5933,7 +5954,8 @@ class DiagnosticsPage(BasePage):
         tlay.addWidget(self.term_view, 1)
         self.log_tabs.addTab(term, "终端")
         log_card.add(self.log_tabs)
-        split.addWidget(log_card)
+        llay.addWidget(log_card, 1)
+        split.addWidget(left)
 
         # ---- 右：会话信息 / 应用调试 / 历史会话 ----
         right = QWidget()
@@ -5955,7 +5977,7 @@ class DiagnosticsPage(BasePage):
         info.add(self.lbl_elapsed)
         info.add(self._hint("时间书签：在关键操作时点一下，报告与 ZIP 都会附带书签文件。"))
         self.bookmark_list = QListWidget()
-        self.bookmark_list.setMaximumHeight(96)
+        self.bookmark_list.setFixedHeight(78)
         info.add(self.bookmark_list)
         rlay.addWidget(info)
 
@@ -5964,7 +5986,8 @@ class DiagnosticsPage(BasePage):
                            "该应用的日志与崩溃堆栈（结果写入当前会话目录）。"))
         self.app_combo = QComboBox()
         self.app_combo.setObjectName("FieldInput")
-        self.app_combo.setFixedHeight(32)
+        self.app_combo.setMinimumHeight(34)
+        self.app_combo.addItem("选择要调试的应用…", "")
         dbg.add(self.app_combo)
         drow = QHBoxLayout()
         self.btn_app_collect = QPushButton("抓取该应用调试信息")

@@ -110,6 +110,10 @@ def start():
         win.adb.serial = SERIAL
         win.serial = SERIAL
         win.connected = True
+        win._conn_state = "ok"
+        win.btn_disconnect.setEnabled(True)
+        win._apply_conn_style()
+        win._update_device_chip()
         app_page.refresh_list()
         win.page("设备信息").refresh()
         win.page("远程控制").refresh_apps()
