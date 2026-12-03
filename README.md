@@ -258,7 +258,7 @@ python -m venv .venv
 
 ```
 adb-screen-tool/
-├─ src/adbtool.py          主源码（单文件 PySide6，约 5300 行）
+├─ src/adbtool.py          主源码（单文件 PySide6，约 7000 行）
 ├─ src/mp4merge.py         MP4 无损合并器（纯 Python remux，不依赖 ffmpeg）
 ├─ assets/
 │  ├─ app.ico              应用图标（多尺寸，≥128px 内嵌作者署名）
