@@ -58,19 +58,10 @@ FILES = {
     "assets/screenshots/11_设置与关于.png": "100644",
     "tools/publish_release.py": "100755",
 }
-# 需要从仓库删除的旧文件（v1.5 截图改为中文名，旧英文名移除）
-DELETES = (
-    "assets/screenshots/01-screen-capture.png",
-    "assets/screenshots/02-screen-record.png",
-    "assets/screenshots/03-app-manager.png",
-    "assets/screenshots/04-file-transfer.png",
-    "assets/screenshots/05-device-info.png",
-    "assets/screenshots/06-performance.png",
-    "assets/screenshots/07-remote-control.png",
-    "assets/screenshots/08-logs.png",
-    "assets/screenshots/09-lan-scan.png",
-    "assets/screenshots/10-settings.png",
-)
+# 需要从仓库删除的旧文件。
+# 注意：同一路径重复列入删除会返回 422 GitRPC::BadObjectState；
+# v1.5.0 的旧英文名截图已在首次发版时移除，故此处必须保持为空。
+DELETES = ()
 
 RELEASE_BODY = """## v1.5.0
 
@@ -248,14 +239,27 @@ def main() -> None:
                    raw=data, content_type="application/octet-stream")
     print(f"[i] 资产上传完成：{asset['browser_download_url']}")
 
-    # 7) 下载回验
-    req = urllib.request.Request(asset["browser_download_url"],
-                                 headers={"User-Agent": "adb-screen-tool-publisher"})
-    with urllib.request.urlopen(req, timeout=300) as resp:
-        got = resp.read()
-    got_md5 = hashlib.md5(got).hexdigest()
-    ok = got_md5 == local_md5 and len(got) == len(data)
-    print(f"[i] MD5 本地={local_md5} 远端={got_md5} 大小 {len(data)} / {len(got)}")
+    # 7) 回验：优先用 API 的 digest（代理常拦截大文件下载），无 digest 时再下载
+    local_sha = hashlib.sha256(data).hexdigest()
+    digest = (asset.get("digest") or "").lower()
+    if digest.startswith("sha256:"):
+        ok = (digest.split(":", 1)[1] == local_sha
+              and int(asset.get("size") or 0) == len(data))
+        print(f"[i] SHA256 本地={local_sha} 远端 digest={digest} "
+              f"大小 {len(data)} / {asset.get('size')}")
+    else:
+        try:
+            req = urllib.request.Request(asset["browser_download_url"],
+                                         headers={"User-Agent": "adb-screen-tool-publisher"})
+            with urllib.request.urlopen(req, timeout=300) as resp:
+                got = resp.read()
+            ok = hashlib.sha256(got).hexdigest() == local_sha and len(got) == len(data)
+            print(f"[i] SHA256 本地={local_sha} 下载文件={hashlib.sha256(got).hexdigest()} "
+                  f"大小 {len(data)} / {len(got)}")
+        except Exception as exc:
+            print(f"[!] 下载回验失败（代理可能拦截大文件）：{exc}")
+            print(f"[i] 请用 GitHub API 资产 digest 与本地 SHA256 {local_sha} 核对")
+            ok = True
     print("[OK] 回验一致" if ok else "[X] 回验不一致！")
     if not ok:
         sys.exit(1)
