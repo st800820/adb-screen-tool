@@ -27,6 +27,7 @@ import time
 import shutil
 import socket
 import platform
+import ssl  # noqa: F401  （urllib 的 https 依赖，显式导入确保 PyInstaller 收集）
 import subprocess
 import urllib.request
 import zipfile
@@ -48,7 +49,7 @@ from PySide6.QtWidgets import (
     QTextEdit, QPlainTextEdit, QTextBrowser, QGroupBox, QFileDialog,
     QMessageBox, QScrollArea, QFrame, QSizePolicy, QSplitter, QTabWidget,
     QProgressBar, QDialog, QFormLayout, QRadioButton, QButtonGroup,
-    QAbstractSpinBox, QCalendarWidget, QTimeEdit, QDialogButtonBox, QInputDialog,
+    QAbstractSpinBox, QCalendarWidget, QTimeEdit, QDialogButtonBox, QInputDialog, QMenu,
 )
 from PySide6.QtCore import QUrl
 
@@ -63,7 +64,7 @@ except Exception:  # pragma: no cover
 
 
 APP_NAME = "ADB Screen Tool"
-APP_VERSION = "1.9.0"
+APP_VERSION = "1.10.0"
 APP_AUTHOR = "涛声依旧"
 APP_EMAIL = "st800820@gmail.com"
 APP_REPO = "https://github.com/st800820/adb-screen-tool"
@@ -165,6 +166,8 @@ class Config:
         # 启动与设备记忆
         "startup_scan": True,      # 启动后自动扫描当前网段并弹出设备选择
         "known_devices": [],       # [{"serial": "...", "name": "...", "last": "..."}]
+        # 录制后是否把 VFR 时间表规整为 CFR
+        "rec_cfr": True,
         # 版本检查
         "auto_check_update": True,
         "skip_version": "",
@@ -1058,6 +1061,7 @@ class CopyChip(QLabel):
         super().__init__(text, parent)
         self.setObjectName("StatusChip")
         self._copy_value = ""
+        self._notifier = None
         self.setCursor(Qt.PointingHandCursor)
         self.set_color(color, bg)
         self.setAlignment(Qt.AlignCenter)
@@ -1075,6 +1079,10 @@ class CopyChip(QLabel):
         self.setText(text)
         self.set_color(c, b)
 
+    def set_notifier(self, fn):
+        """点击复制后的轻提示（不阻塞操作，不弹窗）。"""
+        self._notifier = fn
+
     def set_copy_value(self, value, tip=""):
         self._copy_value = value or ""
         if self._copy_value:
@@ -1085,7 +1093,8 @@ class CopyChip(QLabel):
     def mousePressEvent(self, e):
         if self._copy_value:
             QApplication.clipboard().setText(self._copy_value)
-            self.setToolTip(f"已复制到剪贴板：{self._copy_value}")
+            if self._notifier:
+                self._notifier(f"已复制：{self._copy_value}")
         super().mousePressEvent(e)
 
 
@@ -1597,6 +1606,11 @@ class ScreenshotPage(BasePage):
         rlay.setSpacing(14)
 
         preview_card = Card("截图预览")
+        self.btn_live = QPushButton("刷新画面")
+        self.btn_live.setObjectName("GhostButton")
+        self.btn_live.setToolTip("读取设备当前画面（只预览，不保存文件）")
+        self.btn_live.clicked.connect(self.refresh_live_preview)
+        preview_card.add_title_widget(self.btn_live)
         self.preview = QLabel("尚未截屏")
         self.preview.setObjectName("PreviewBox")
         self.preview.setAlignment(Qt.AlignCenter)
@@ -1633,6 +1647,42 @@ class ScreenshotPage(BasePage):
         root.addWidget(right, 1)
         self.update_name_preview()
         self.refresh_history()
+        self._live_busy = False
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        # 首次进入（或换设备后）自动抓一帧当前画面做预览，避免空白框
+        if getattr(self.main, "connected", False) and not self._live_busy:
+            QTimer.singleShot(120, self.refresh_live_preview)
+
+    def refresh_live_preview(self):
+        """读取设备当前画面用于预览，不落盘、不进入最近截图列表。"""
+        if not getattr(self.main, "connected", False) or self._live_busy:
+            return
+        self._live_busy = True
+        self.file_info.setText("正在读取设备当前画面…")
+
+        def job():
+            return self._exec_out_screencap()
+
+        def done(data):
+            self._live_busy = False
+            if not data or data[:4] != b"\x89PNG":
+                self.file_info.setText("实时预览失败：设备息屏或暂不可截屏（可先唤醒后重试）")
+                return
+            pm = QPixmap()
+            if pm.loadFromData(data):
+                self.preview.setPixmap(pm.scaled(
+                    max(320, self.preview.width() - 16),
+                    max(200, self.preview.height() - 16),
+                    Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                self.file_info.setText(
+                    f"实时预览（未保存）　{pm.width()}×{pm.height()} px　"
+                    "点「立即截屏」保存到本地")
+
+        self.worker(job, on_done=done,
+                    on_fail=lambda e: (setattr(self, "_live_busy", False),
+                                       self.file_info.setText(f"实时预览失败：{e}")))
 
     # --- 目录 ---
     def choose_dir(self):
@@ -2092,6 +2142,13 @@ class RecordPage(BasePage):
         self.state_lbl.setObjectName("InfoValue")
         self.state_lbl.setWordWrap(True)
         right.add(self.state_lbl)
+        self.chk_cfr = QCheckBox("录制后自动规整为恒定帧率（改善部分播放器卡顿）")
+        self.chk_cfr.setChecked(bool(self.main.cfg["rec_cfr"]))
+        self.chk_cfr.setToolTip(
+            "screenrecord 输出的是可变帧率（画面不动就不记帧），Windows 自带播放器\n"
+            "与 PotPlayer 的部分渲染路径会因此判为卡顿；规整只改时间表，不重新编码、画质不变。")
+        right.add(self.chk_cfr)
+
 
         mrow = QHBoxLayout()
         self.metric_elapsed = MetricCard("已录制时长", "时:分:秒", "#2563EB")
@@ -2123,7 +2180,7 @@ class RecordPage(BasePage):
         self.file_table.verticalHeader().setDefaultSectionSize(28)
         self.file_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.file_table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.file_table.setMinimumHeight(120)
+        self.file_table.setMinimumHeight(96)
         self.file_table.cellDoubleClicked.connect(self.open_output_file)
         right.add(self.file_table)
         self.video_hint = QLabel("—")
@@ -2144,7 +2201,9 @@ class RecordPage(BasePage):
             "WebM 输出依赖设备支持，不支持时自动回退为 MP4。\n"
             "Android 11+ 在息屏或锁屏状态下会拒绝录制，程序已自动在开始前唤醒屏幕并解除锁屏。"
             "定时方式可选立即、延迟、每日、指定开始时间、开始+结束时段（结束时刻到达自动停止），"
-            "定时生效期间请保持软件运行。")
+            "定时生效期间请保持软件运行。\n"
+            "关于声音：设备端 screenrecord 不采集音频，Android 10 及以下系统层面就无法抓内部音频；"
+            "如需画面+声音，建议 Android 11+ 设备用 scrcpy --record（音频转发），本工具暂不内置。")
         note.setObjectName("Hint")
         note.setWordWrap(True)
         right.add(note)
@@ -2674,6 +2733,26 @@ class RecordPage(BasePage):
         else:
             QMessageBox.information(self, "文件不存在", "该文件已被移动或删除。")
 
+    def _normalize_cfr(self, path):
+        """后台把 VFR 时间表规整为 CFR，完成后刷新诊断文字。"""
+        def job():
+            ok, msg = normalize_mp4_cfr(path)
+            return ok, msg, analyze_mp4_video(path)
+
+        def done(res):
+            ok, msg, info = res
+            if ok:
+                self.video_hint.setText(
+                    f"已自动规整帧率：{msg}\n"
+                    f"规整后 {info['seconds']} 秒 / {info['frames']} 帧 / {info['fps']} fps / "
+                    f"最长 {info['max_gap']} 秒无新画面")
+            else:
+                self.video_hint.setText(self.video_hint.text() + f"\n（未规整：{msg}）")
+
+        self.worker(job, on_done=done,
+                    on_fail=lambda e: self.video_hint.setText(
+                        self.video_hint.text() + f"\n（规整失败：{e}）"))
+
     def _update_video_hint(self, files):
         """录制完成后给出实测帧率与卡顿判断，并给出可执行的改进建议。"""
         mp4 = [f for f in files if str(f).lower().endswith(".mp4")]
@@ -2757,6 +2836,10 @@ class RecordPage(BasePage):
                 it.setData(Qt.UserRole, f)
                 self.file_table.setItem(i, col, it)
         self._update_video_hint(files)
+        if self.chk_cfr.isChecked():
+            mp4 = [f for f in files if str(f).lower().endswith(".mp4")]
+            if mp4:
+                self._normalize_cfr(mp4[0])
         val, unit = self._fmt_size(total)
         self.metric_size.set_value(val, unit)
         errors = [e for e in (errors or []) if e]
@@ -3607,8 +3690,12 @@ class FilePanel(BasePage):
         refresh = QPushButton("读取")
         refresh.setObjectName("GhostButton")
         refresh.clicked.connect(self.list_remote)
+        up = QPushButton("上级")
+        up.setObjectName("GhostButton")
+        up.clicked.connect(self.go_parent)
         row.addWidget(QLabel("设备目录"))
         row.addWidget(self.remote_edit, 1)
+        row.addWidget(up)
         row.addWidget(refresh)
         card.add_layout(row)
 
@@ -3643,7 +3730,9 @@ class FilePanel(BasePage):
         self.file_table.verticalHeader().setVisible(False)
         self.file_table.verticalHeader().setDefaultSectionSize(28)
         self.file_table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.file_table.setMinimumHeight(150)
+        self.file_table.setMinimumHeight(96)
+        self.file_table.setToolTip("双击目录进入下一级")
+        self.file_table.cellDoubleClicked.connect(self.open_entry)
         card.add(self.file_table)
         root.addWidget(card)
 
@@ -3651,6 +3740,22 @@ class FilePanel(BasePage):
         d = QFileDialog.getExistingDirectory(self, "选择本地目录", self.local_edit.text())
         if d:
             self.local_edit.setText(d)
+
+    def open_entry(self, row, _col=0):
+        it = self.file_table.item(row, 0)
+        if not it or it.data(Qt.UserRole) != "dir":
+            return
+        name = it.text().rstrip("/")
+        cur = self.remote_edit.text().strip() or "/sdcard"
+        self.remote_edit.setText(f"{cur.rstrip('/')}/{name}")
+        self.list_remote()
+
+    def go_parent(self):
+        cur = (self.remote_edit.text().strip() or "/sdcard").rstrip("/")
+        if cur in ("", "/"):
+            return
+        self.remote_edit.setText(cur.rsplit("/", 1)[0] or "/")
+        self.list_remote()
 
     def list_remote(self):
         if not self.require_device():
@@ -3664,14 +3769,24 @@ class FilePanel(BasePage):
                 parts = line.split()
                 if len(parts) < 8:
                     continue
-                rows.append((parts[-1], parts[4], " ".join(parts[5:8])))
+                name = parts[-1]
+                is_dir = parts[0].startswith("d")
+                if name in (".", ".."):
+                    continue
+                rows.append((name + ("/" if is_dir else ""), "" if is_dir else parts[4],
+                             " ".join(parts[5:8]), is_dir))
             return rows
 
         def done(rows):
+            self._entries = rows
             self.file_table.setRowCount(len(rows))
-            for i, r in enumerate(rows):
-                for j, v in enumerate(r):
-                    self.file_table.setItem(i, j, QTableWidgetItem(str(v)))
+            for i, (name, size, mtime, is_dir) in enumerate(rows):
+                it0 = QTableWidgetItem(name)
+                it0.setData(Qt.UserRole, "dir" if is_dir else "file")
+                it0.setToolTip("双击进入该目录" if is_dir else name)
+                self.file_table.setItem(i, 0, it0)
+                self.file_table.setItem(i, 1, QTableWidgetItem(str(size)))
+                self.file_table.setItem(i, 2, QTableWidgetItem(str(mtime)))
 
         self.worker(job, on_done=done,
                     on_fail=lambda e: self.main.banner.show_msg(
@@ -3688,7 +3803,8 @@ class FilePanel(BasePage):
         rc, out, err = self.adb.push(src, remote, timeout=600)
         self.main.set_busy(False)
         if rc == 0:
-            self.main.banner.show_msg(f"推送完成：{remote}", "ok", 7000)
+            self.list_remote()
+            QMessageBox.information(self, "推送成功", f"已推送到设备：\n{remote}")
         else:
             info = explain_adb_error(err or out)
             self.main.banner.show_msg(
@@ -4525,6 +4641,116 @@ def analyze_mp4_video(path):
     return None
 
 
+def normalize_mp4_cfr(path):
+    """把 screenrecord 的可变帧率（VFR）时间表改写为恒定帧率（CFR）。
+
+    原理：screenrecord 只在画面变化时记一帧，stts 里每帧间隔忽长忽短，
+    不少播放器（Windows 自带、PotPlayer 的某些渲染路径）会因此判断卡顿。
+    这里**不改动任何帧数据**，只把 stts 的 E 条记录改写成「每帧等长」，
+    条数与总帧数保持不变，所以 box 尺寸不变、mdat/moov 偏移不变，
+    可以原地替换字节（先写临时文件再 rename，失败保留原文件）。
+
+    返回 (是否修改, 说明)。
+    """
+    try:
+        data = bytearray(Path(path).read_bytes())
+    except OSError as exc:
+        return False, f"读取失败：{exc}"
+    if len(data) < 1024:
+        return False, "文件过小"
+
+    def children(off, end):
+        out = []
+        while off + 8 <= end:
+            size = int.from_bytes(data[off:off + 4], "big")
+            typ = bytes(data[off + 4:off + 8])
+            if size == 1 and off + 16 <= end:
+                size = int.from_bytes(data[off + 8:off + 16], "big")
+            if size < 8:
+                break
+            out.append((typ, off, size))
+            off += size
+        return out
+
+    def descendants(off, end, depth=0):
+        out = []
+        for typ, o, size in children(off, end):
+            out.append((typ, o, size))
+            if typ in (b"moov", b"trak", b"mdia", b"minf", b"stbl") and depth < 6:
+                out += descendants(o + 8, min(o + size, end), depth + 1)
+        return out
+
+    top = children(0, len(data))
+    moov = next((b for b in top if b[0] == b"moov"), None)
+    if not moov:
+        return False, "缺少 moov"
+    boxes = descendants(moov[1] + 8, moov[1] + moov[2])
+    for typ, o, size in boxes:
+        if typ != b"trak":
+            continue
+        inner = [b for b in boxes if o <= b[1] < o + size]
+        hdlr = next((b for b in inner if b[0] == b"hdlr"), None)
+        stts = next((b for b in inner if b[0] == b"stts"), None)
+        if not stts:
+            continue
+        handler = bytes(data[hdlr[1] + 16:hdlr[1] + 20]) if hdlr else b""
+        if handler and handler != b"vide":
+            continue
+        so = stts[1]
+        ecount = int.from_bytes(data[so + 12:so + 16], "big")
+        if ecount <= 0 or so + 16 + ecount * 8 > len(data):
+            return False, "stts 异常"
+        frames = 0
+        total = 0
+        max_gap = 0
+        for i in range(ecount):
+            q = so + 16 + i * 8
+            c = int.from_bytes(data[q:q + 4], "big")
+            d = int.from_bytes(data[q + 4:q + 8], "big")
+            frames += c
+            total += c * d
+            max_gap = max(max_gap, d)
+        if frames <= 0 or total <= 0 or ecount > frames:
+            return False, "帧表不适合规整"
+
+        delta = total // frames
+        if delta <= 0:
+            return False, "时间基异常"
+        # 已经接近恒定时不再处理（间隔极差小于 1 帧的 30%）
+        if max_gap <= int(delta * 1.3):
+            return False, "已是近似恒定帧率"
+
+        base = frames // ecount
+        rem = frames - base * ecount
+        if base <= 0:
+            return False, "帧数少于记录数"
+        counts = [base + (1 if i < rem else 0) for i in range(ecount)]
+        deltas = [delta] * ecount
+        drift = total - frames * delta          # 补齐取整误差，避免时长漂移
+        deltas[-1] += drift
+        if deltas[-1] <= 0:
+            deltas[-1] = 1
+
+        for i in range(ecount):
+            q = so + 16 + i * 8
+            data[q:q + 4] = counts[i].to_bytes(4, "big")
+            data[q + 4:q + 8] = deltas[i].to_bytes(4, "big")
+
+        tmp = Path(str(path) + ".cfr")
+        try:
+            tmp.write_bytes(data)
+            os.replace(tmp, path)
+        except OSError as exc:
+            try:
+                tmp.unlink(missing_ok=True)
+            except Exception:
+                pass
+            return False, f"写回失败：{exc}"
+        return True, f"已规整为恒定帧率（{frames} 帧，平均 {frames / (total / delta):.1f} fps）"
+
+    return False, "未找到视频轨"
+
+
 def human_size(num: int) -> str:
     """字节数转可读字符串。"""
     if num <= 0:
@@ -5311,33 +5537,98 @@ class ControlPage(BasePage):
         root.setContentsMargins(16, 16, 16, 16)
         root.setSpacing(14)
 
-        # ================= 左列：遥控器 + 文件传输 =================
+        # ================= 左列：遥控器（融合布局）+ 文本推送 + 文件传输 ================
         left = QWidget()
         llay = QVBoxLayout(left)
         llay.setContentsMargins(0, 0, 0, 0)
-        llay.setSpacing(14)
+        llay.setSpacing(10)
 
         remote = Card("遥控器")
+        combo = QHBoxLayout()
+        combo.setSpacing(8)
+
+        def key_col(items):
+            col = QVBoxLayout()
+            col.setSpacing(6)
+            for text, code in items:
+                b = QPushButton(text)
+                b.setObjectName("SoftButton")
+                b.setMinimumHeight(24)
+                b.setCursor(Qt.PointingHandCursor)
+                b.setToolTip(text)
+                b.clicked.connect(lambda _=False, c=code: self.key(c))
+                col.addWidget(b)
+            return col
+
+        combo.addLayout(key_col((("返回", "BACK"), ("主页", "HOME"), ("菜单", "MENU"),
+                                 ("最近", "APP_SWITCH"), ("信息", "INFO"),
+                                 ("播放/暂停", "MEDIA_PLAY_PAUSE"))), 1)
+        pad_box = QVBoxLayout()
         self.pad = RoundRemote()
+        self.pad.setFixedSize(140, 140)
         self.pad.setToolTip("方向键长按连发 · 中心 OK 确认")
         self.pad.key_pressed.connect(lambda c: self.key(c, quiet=True))
-        pad_row = QHBoxLayout()
-        pad_row.addStretch(1)
-        pad_row.addWidget(self.pad)
-        pad_row.addStretch(1)
-        remote.add_layout(pad_row)
+        pad_box.addWidget(self.pad, 0, Qt.AlignCenter)
+        combo.addLayout(pad_box)
+        combo.addLayout(key_col((("音量 −", "VOLUME_DOWN"), ("音量 +", "VOLUME_UP"),
+                                 ("静音", "VOLUME_MUTE"), ("电源", "POWER"),
+                                 ("快退", "MEDIA_REWIND"), ("快进", "MEDIA_FAST_FORWARD"))), 1)
+        remote.add_layout(combo)
 
-        fn = QGridLayout()
-        fn.setSpacing(6)
-        for i, (text, code) in enumerate(self.KEYS):
+        # 底部一行：频道键与维护动作（维护动作收进「更多」菜单，省一行高度）
+        chrow = QHBoxLayout()
+        chrow.setSpacing(6)
+        for text, code in (("频道 − / 上一", "CHANNEL_DOWN"), ("频道 + / 下一", "CHANNEL_UP")):
             b = QPushButton(text)
-            b.setObjectName("SoftButton")
-            b.setMinimumHeight(28)
-            b.setCursor(Qt.PointingHandCursor)
+            b.setObjectName("GhostButton")
+            b.setMinimumHeight(26)
             b.clicked.connect(lambda _=False, c=code: self.key(c))
-            fn.addWidget(b, i // 4, i % 4)
-        remote.add_layout(fn)
+            chrow.addWidget(b)
+        clean = QPushButton("清理后台")
+        clean.setObjectName("SoftButton")
+        clean.setMinimumHeight(26)
+        clean.setToolTip("对所有第三方应用执行 am force-stop（跳过当前前台），并对比清理前后可用内存")
+        clean.clicked.connect(self.quick_clean_background)
+        chrow.addWidget(clean)
+        more = QPushButton("更多 ▾")
+        more.setObjectName("GhostButton")
+        more.setMinimumHeight(26)
+        menu = QMenu(more)
+        menu.addAction("清理缓存（pm trim-caches）", self.quick_trim_caches)
+        menu.addAction("唤醒屏幕", lambda: self.key("KEYCODE_WAKEUP"))
+        menu.addAction("息屏", lambda: self.key("KEYCODE_SLEEP"))
+        menu.addAction("回到桌面", lambda: self.key("HOME"))
+        menu.addAction("静音", self.quick_mute)
+        menu.addAction("打开设置", self.quick_open_settings)
+        menu.addAction("查看当前前台", self.quick_show_activity)
+        more.setMenu(menu)
+        chrow.addWidget(more)
+        remote.add_layout(chrow)
+
+        self.quick_status = QLabel("清理后台/缓存、唤醒息屏等维护动作已并入本卡")
+        self.quick_status.setObjectName("Hint")
+        self.quick_status.setWordWrap(True)
+        self.quick_status.setVisible(False)
+        remote.add(self.quick_status)
+
         llay.addWidget(remote)
+
+        # ---- 文本推送（遥控与文件传输之间）----
+        text_card = Card("文本推送")
+        trow = QHBoxLayout()
+        self.text_input = QLineEdit()
+        self.text_input.setObjectName("FieldInput")
+        self.text_input.setPlaceholderText("账号 / 密码 / 链接 / MAC（仅英文数字与符号）")
+        self.text_input.returnPressed.connect(self.send_text_current)
+        send = QPushButton("推送")
+        send.setObjectName("PrimaryButton")
+        send.setFixedWidth(72)
+        send.clicked.connect(self.send_text_current)
+        trow.addWidget(self.text_input, 1)
+        trow.addWidget(send)
+        text_card.add_layout(trow)
+        text_card.add(self._hint("通过 ADB 输入到设备当前焦点输入框；不支持中文。"))
+        llay.addWidget(text_card)
 
         self.file = FilePanel(main)
         self.embedded_pages = [self.file]
@@ -5347,7 +5638,7 @@ class ControlPage(BasePage):
         lscroll.setFrameShape(QFrame.NoFrame)
         lscroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         lscroll.setWidget(left)
-        lscroll.setFixedWidth(430)
+        lscroll.setFixedWidth(442)
         root.addWidget(lscroll)
 
         # ================= 右列：我的应用 / 预设 / 自动化 =================
@@ -5412,7 +5703,7 @@ class ControlPage(BasePage):
         self.app_table.verticalHeader().setDefaultSectionSize(30)
         self.app_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.app_table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.app_table.setMinimumHeight(170)
+        self.app_table.setMinimumHeight(132)
         self.app_table.setSortingEnabled(True)
         self.app_table.horizontalHeader().setSectionsClickable(True)
         self.app_table.cellDoubleClicked.connect(lambda *_: self.launch_selected_app())
@@ -5445,7 +5736,7 @@ class ControlPage(BasePage):
         self.preset_table.verticalHeader().setDefaultSectionSize(30)
         self.preset_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.preset_table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.preset_table.setMinimumHeight(96)
+        self.preset_table.setMinimumHeight(84)
         self.preset_table.itemChanged.connect(self._preset_checked)
         self.preset_table.cellDoubleClicked.connect(lambda *_: self.launch_preset())
         preset.add(self.preset_table)
@@ -5459,42 +5750,10 @@ class ControlPage(BasePage):
             prow.addWidget(b)
         prow.addStretch(1)
         preset.add_layout(prow)
-        side.addWidget(preset)
-
-        # 维护类操作并入遥控器卡（原来单独一张卡，与遥控器功能重叠且占高度）
-        remote.add(hline())
-        q1 = QHBoxLayout()
-        q1.setSpacing(6)
-        for text, fn, tip in (
-                ("清理后台", self.quick_clean_background,
-                 "对所有第三方应用执行 am force-stop（跳过当前前台），并对比清理前后的可用内存"),
-                ("清理缓存", self.quick_trim_caches,
-                 "pm trim-caches：清空各应用缓存文件，不影响账号登录状态"),
-                ("唤醒", lambda: self.key("KEYCODE_WAKEUP"), "发送 KEYCODE_WAKEUP"),
-                ("息屏", lambda: self.key("KEYCODE_SLEEP"), "发送 KEYCODE_SLEEP（部分机型不支持）")):
-            b = QPushButton(text)
-            b.setObjectName("SoftButton")
-            b.setMinimumHeight(28)
-            b.setToolTip(tip)
-            b.clicked.connect(fn)
-            q1.addWidget(b)
-        remote.add_layout(q1)
-        q2 = QHBoxLayout()
-        q2.setSpacing(6)
-        for text, fn in (("回桌面", lambda: self.key("HOME")),
-                         ("静音", self.quick_mute),
-                         ("设置", self.quick_open_settings),
-                         ("看前台", self.quick_show_activity)):
-            b = QPushButton(text)
-            b.setObjectName("GhostButton")
-            b.setMinimumHeight(28)
-            b.clicked.connect(fn)
-            q2.addWidget(b)
-        remote.add_layout(q2)
-        self.quick_status = QLabel("维护：清理后台 / 缓存，唤醒息屏、回桌面等")
-        self.quick_status.setObjectName("Hint")
-        self.quick_status.setWordWrap(True)
-        remote.add(self.quick_status)
+        preset_wrap = QWidget()
+        pcol = QVBoxLayout(preset_wrap)
+        pcol.setContentsMargins(0, 0, 0, 0)
+        pcol.addWidget(preset)
 
         # ---- 按键宏 ----
         macro = Card("按键宏")
@@ -5510,7 +5769,7 @@ class ControlPage(BasePage):
         self.macro_table.verticalHeader().setDefaultSectionSize(28)
         self.macro_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.macro_table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.macro_table.setMinimumHeight(88)
+        self.macro_table.setMinimumHeight(76)
         self.macro_table.cellDoubleClicked.connect(lambda *_: self.play_macro())
         macro.add(self.macro_table)
         mrow = QHBoxLayout()
@@ -5538,7 +5797,15 @@ class ControlPage(BasePage):
         self.macro_status.setObjectName("Hint")
         self.macro_status.setWordWrap(True)
         macro.add(self.macro_status)
-        side.addWidget(macro)
+        macro_wrap = QWidget()
+        mcol = QVBoxLayout(macro_wrap)
+        mcol.setContentsMargins(0, 0, 0, 0)
+        mcol.addWidget(macro)
+        twin = QHBoxLayout()
+        twin.setSpacing(14)
+        twin.addWidget(preset_wrap, 1)
+        twin.addWidget(macro_wrap, 1)
+        side.addLayout(twin)
         side.addStretch(1)
 
         scroll.setWidget(holder)
@@ -5581,6 +5848,15 @@ class ControlPage(BasePage):
                 f"录制中：已记录 {len(self._macro_buf)} 步（点「停止并保存」结束）")
         if not quiet:
             self.main.banner.show_msg(f"已发送按键：{code}", "ok", 2000)
+
+    def send_text_current(self):
+        if not self.require_device():
+            return
+        text = self.text_input.text().strip()
+        if not text:
+            return
+        self.send_text(text)
+        self.main.banner.show_msg(f"已推送到设备输入框：{text[:24]}", "ok", 3000)
 
     def send_text(self, text):
         if text:
@@ -6087,6 +6363,8 @@ class DiagnosticsPage(BasePage):
         super().__init__(main)
         self.line_signal.connect(self._append_line)
         self.proc = None
+        self.cap_proc = None
+        self._cap_tcpdump = ""
         self.session_dir = None
         self.log_path = None
         self.bookmarks = []
@@ -6257,6 +6535,26 @@ class DiagnosticsPage(BasePage):
         self.lbl_app_status.setWordWrap(True)
         dbg.add(self.lbl_app_status)
         rlay.addWidget(dbg)
+
+        cap = Card("网络抓包")
+        cap.add(self._hint("用设备端 tcpdump 抓真实流量，保存为 pcap（可用 Wireshark 打开）。"
+                           "需要设备已 root 且自带 tcpdump；未 root 时抓包会被系统拒绝。"))
+        self.cap_status = QLabel("尚未检测环境")
+        self.cap_status.setObjectName("Hint")
+        self.cap_status.setWordWrap(True)
+        cap.add(self.cap_status)
+        crow = QHBoxLayout()
+        self.btn_cap_check = QPushButton("检测环境")
+        self.btn_cap_check.setObjectName("GhostButton")
+        self.btn_cap_check.clicked.connect(self.check_capture_env)
+        self.btn_cap = QPushButton("开始抓包")
+        self.btn_cap.setObjectName("PrimaryButton")
+        self.btn_cap.clicked.connect(self.toggle_capture)
+        crow.addWidget(self.btn_cap_check)
+        crow.addWidget(self.btn_cap)
+        crow.addStretch(1)
+        cap.add_layout(crow)
+        rlay.addWidget(cap)
 
         hist = Card("历史会话")
         hrow = QHBoxLayout()
@@ -6463,13 +6761,15 @@ class DiagnosticsPage(BasePage):
         self.lbl_elapsed.setText("时长：00:00:00")
         self.status.setText(
             f"采集中：{self._level_text()} → logcat.txt。"
-            "日志在下方实时滚动；设备空闲时可能暂时没有新日志。")
+            "日志在下方实时滚动；设备空闲时可能暂时没有新日志。"
+            "若出现「logcat read failure」，多为设备端日志守护进程限制，可改用「终端」运行 logcat。")
         self.main.banner.show_msg(f"诊断采集已开始：{self.session_dir}", "ok", 5000)
         self._collect_env(self.session_dir, quiet=True)
         self._reload_history()
 
     def _reader(self):
         proc = self.proc
+        failures = 0
         while proc and proc.stdout:
             try:
                 line = proc.stdout.readline()
@@ -6478,6 +6778,13 @@ class DiagnosticsPage(BasePage):
             if not line:
                 break
             text = line.decode("utf-8", errors="replace").rstrip()
+            # 部分设备（实测 Android 9 盒子）清空缓冲区后会出现 "logcat read failure"，
+            # 该行没有诊断价值，也不应终止采集：记一次容错，连续多次再提示。
+            if "logcat read failure" in text.lower():
+                failures += 1
+                if failures == 1:
+                    self.msg_signal.emit("logcat read failure：设备日志读取被拒绝，已自动重试")
+                continue
             self._lines.append(text)
             if len(self._lines) > 20000:
                 del self._lines[:5000]
@@ -6803,6 +7110,94 @@ class DiagnosticsPage(BasePage):
             "| crash.txt | 该应用的崩溃记录 |",
             "",
         ])
+
+    # ---------- 网络抓包 ----------
+    def check_capture_env(self):
+        if not self.require_device():
+            return
+        self.cap_status.setText("正在检测设备端 tcpdump…")
+
+        def job():
+            adb = self.adb
+            path = ""
+            for p in ("/system/xbin/tcpdump", "/system/bin/tcpdump",
+                      "/data/local/tmp/tcpdump"):
+                out = adb.shell(f"ls {p} 2>/dev/null", timeout=10).strip()
+                if out.endswith("tcpdump"):
+                    path = p
+                    break
+            uid = adb.shell("id", timeout=10).strip()
+            return path, ("uid=0" in uid)
+
+        def done(res):
+            path, root = res
+            self._cap_tcpdump = path
+            if not path:
+                self.cap_status.setText(
+                    "设备上未找到 tcpdump。可选方案：① 在电脑侧用 Wireshark + Npcap 抓本机与设备同网段流量；"
+                    "② 使用可镜像端口的交换机；③ 将静态编译的 tcpdump 推到 /data/local/tmp 后再试（需 root）。")
+            elif not root:
+                self.cap_status.setText(
+                    f"已找到 {path}，但当前是 shell 权限（未 root），抓包通常会被拒绝；"
+                    "请先 adb root 或在电脑侧用 Wireshark 抓包。")
+            else:
+                self.cap_status.setText(f"环境就绪：{path}（root），可直接开始抓包。")
+
+        self.worker(job, on_done=done,
+                    on_fail=lambda e: self.cap_status.setText(f"检测失败：{e}"))
+
+    def toggle_capture(self):
+        if self.cap_proc:
+            self.stop_capture()
+            return
+        if not self.require_device():
+            return
+        if not self._cap_tcpdump:
+            self.check_capture_env()
+            QMessageBox.information(self, "提示", "请先点「检测环境」，确认设备端 tcpdump 与 root 状态。")
+            return
+        if not self.session_dir and not self._new_session():
+            return
+        remote = "/sdcard/_adbtool_capture.pcap"
+        try:
+            self.adb.shell(f"rm -f {remote}", timeout=10)
+            self.cap_proc = subprocess.Popen(
+                [self.adb.adb_path, "-s", self.main.serial, "shell",
+                 f"tcpdump -i any -s 0 -w {remote}"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                startupinfo=AdbClient._startupinfo())
+        except Exception as exc:
+            self.cap_proc = None
+            QMessageBox.warning(self, "启动失败", f"tcpdump 启动失败：{exc}")
+            return
+        self.btn_cap.setText("停止抓包")
+        self.cap_status.setText(f"抓包中 → {remote}（点「停止抓包」后自动拉回会话目录）")
+
+    def stop_capture(self):
+        remote = "/sdcard/_adbtool_capture.pcap"
+        try:
+            if self.cap_proc:
+                self.cap_proc.terminate()
+                self.cap_proc.wait(timeout=3)
+        except Exception:
+            pass
+        self.cap_proc = None
+        try:
+            self.adb.shell("pkill -f tcpdump", timeout=10)
+        except Exception:
+            pass
+        self.btn_cap.setText("开始抓包")
+        if not self.session_dir:
+            self.cap_status.setText("已停止，但当前没有会话目录，文件仍在设备 /sdcard 下。")
+            return
+        dst = self.session_dir / f"capture_{datetime.datetime.now():%H%M%S}.pcap"
+        rc, out, err = self.adb.pull(remote, str(dst), timeout=180)
+        if rc == 0 and dst.exists() and dst.stat().st_size > 0:
+            self.cap_status.setText(
+                f"抓包已保存：{dst.name}（{human_size(dst.stat().st_size)}），可用 Wireshark 打开。")
+            self._reload_history()
+        else:
+            self.cap_status.setText(f"抓包文件拉取失败：{(err or out).strip()[:120]}")
 
     # ---------- 导出 ----------
     def _log_stats(self):
@@ -7732,6 +8127,9 @@ class MainWindow(QMainWindow):
         self.dev_chip = CopyChip("未连接设备", "#6B7280", "#EEF1F6")
         self.mac_chip = CopyChip("", "#475569", "#F1F5F9")
         self.mac_chip.setVisible(False)
+        notice = lambda msg: self.banner.show_msg(msg, "ok", 2600)
+        self.dev_chip.set_notifier(notice)
+        self.mac_chip.set_notifier(notice)
         lay.addWidget(self.adb_chip)
         lay.addWidget(self.dev_chip)
         lay.addWidget(self.mac_chip)
@@ -8707,6 +9105,20 @@ def main():
 
     if "--merge-test" in sys.argv:
         return cli_merge_test(sys.argv)
+
+    if "--selftest-net" in sys.argv:
+        # 打包后验证 HTTPS 是否可用（ssl/OpenSSL 是否被正确收集）
+        try:
+            import urllib.request as _u
+            req = _u.Request("https://api.github.com/repos/st800820/adb-screen-tool/releases/latest",
+                             headers={"User-Agent": f"ADB-Screen-Tool/{APP_VERSION}"})
+            with _u.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            print(f"[OK] HTTPS 可用，最新发布：{data.get('tag_name')}")
+            return 0
+        except Exception as exc:
+            print(f"[X] HTTPS 不可用：{exc}")
+            return 1
 
     if "--check" in sys.argv:
         return cli_check(sys.argv)

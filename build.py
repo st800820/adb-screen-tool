@@ -29,8 +29,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 SRC = ROOT / "src" / "adbtool.py"
 TOOLS = ROOT / "temp" / "platform-tools"
-# 产物直接落在唯一交付目录 output/，避免再产生 dist/ 与 output/ 两份副本
-DIST = ROOT / "output"
+# 产物先落到 temp/dist，构建完成后再复制到唯一交付目录 output/
+# 原因：PyInstaller 的 --noconfirm 会**清空** distpath，若直接指向 output/，
+# 会把用户放在里面的录像/截图一起删掉（真实踩过）。
+DIST = ROOT / "temp" / "dist"
 WORK = ROOT / "temp" / "build"
 SPEC_DIR = ROOT / "temp"
 SPEC = SPEC_DIR / "ADB_Screen_Tool.spec"
@@ -65,8 +67,9 @@ DROP_BINARIES = (
     # 注意：OpenSSL 文件名随 PySide6 版本变化（libcrypto-3-x64.dll → libcrypto-3.dll），
     # 两种命名都要匹配，否则会漏剔 7MB
     "Qt6Network.dll", "QtNetwork.pyd",
-    "libcrypto-3-x64.dll", "libcrypto-3.dll",
-    "libssl-3-x64.dll", "libssl-3.dll",
+    # 注意：libssl / libcrypto 是 **Python 的 ssl 模块**依赖（urllib 的 https、
+    # 版本检查都要用），不能剔除——剔除后会出现 unknown url type: https。
+    # Qt 的网络栈已随 Qt6Network.dll 一起移除，这里保留这两个 DLL（约 5MB）。
     "plugins/tls/", "plugins/networkinformation/",
     # 备用的 Direct2D 平台插件（Windows 平台插件已足够）
     "plugins/platforms/qdirect2d.dll",
@@ -197,9 +200,12 @@ def main() -> None:
     if rc != 0:
         fail(f"PyInstaller 退出码 {rc}")
 
-    exe = DIST / "ADB_Screen_Tool.exe"
-    if not exe.exists():
+    built = DIST / "ADB_Screen_Tool.exe"
+    if not built.exists():
         fail("打包结束但未找到产物")
+    exe = ROOT / "output" / "ADB_Screen_Tool.exe"
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(built, exe)
     mb = exe.stat().st_size / 1024 / 1024
     print(f"[OK] 产物：{exe}  {mb:.1f} MB")
     if mb > 30:
