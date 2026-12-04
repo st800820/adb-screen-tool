@@ -33,6 +33,7 @@
 
 | 方式 | 说明 |
 |---|---|
+| [Releases v1.13.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.13.0) | `ADB_Screen_Tool.exe`（约 28 MB），**推荐**：**scrcpy 内嵌录制（音频 Android 11+）+ 全局搜索框 + 设备列表卡片化 + 性能四环仪表与温度趋势** |
 | [Releases v1.12.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.12.0) | `ADB_Screen_Tool.exe`（约 28 MB），**推荐**：**遥控器图标与配色调整 + 预设/宏等宽同屏** |
 | [Releases v1.11.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.11.0) | 遥控器按键化布局 + 应用/性能自动加载 + 设备信息合并 |
 | [Releases v1.10.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.10.0) | VFR→CFR 录制规整 + 截图实时预览 + 网络抓包 |

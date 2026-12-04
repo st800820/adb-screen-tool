@@ -860,3 +860,105 @@ GitHub 对标后改为两条更贴近真实使用的路径：
 | 继续 screenrecord + VFR→CFR | 已实现 | 无音频 | 当前默认 |
 
 结论：内置在技术上不破坏单文件（体积仅 +0.1MB），但实现成本高；先用 screenrecord+CFR 保证可用，音频问题明确告知用 scrcpy。
+
+## D-069　scrcpy M1 收流验证通过（2026-12-04）
+
+**日期**：2026-12-04　**状态**：M1 完成，M2 待做
+
+**实现**：`src/scrcpy_record.py`（ScrcpyRecorder + inspect_h264）+ `assets/scrcpy-server.jar`
+（scrcpy 2.4，69KB）+ `adbtool.py --scrcpy-test <serial> [secs]` 自测入口 + build.py datas 带上 jar。
+
+**配置**：`tunnel_forward=true send_dummy_byte=true raw_stream=true audio=false control=false`，
+scid 随机、`localabstract:scrcpy_%08x` 端口转发，单 socket 收 Annex-B 裸流落盘。
+
+**验证**：Android 14 手机（5 秒 542 字节，静屏）与 Amlogic 盒子（5 秒 662,045 字节）均
+SPS/PPS/IDR/P 齐全，`[OK] M1 通过`。
+
+**关键发现（排障根因链）**：
+1. **scid 按 16 进制解析**（`Integer.parseInt(v,16)`）：传十进制串 >0x7FFFFFFF 时
+   NumberFormatException，server 在 Options.parse 直接退出（表面症状是"连上但 0 字节"）。
+2. **adb forward host 侧立刻接受 TCP 连接**，设备端 LocalServerSocket 要等 Device 初始化完成；
+   过早连接 → adb 设备端连接失败 → 立刻 EOF。必须「连接→读探活字节→EOF 则重试」循环。
+3. `send_dummy_byte=true` 时 server 在第一条（唯一）socket accept 后发 1 字节探活；
+   `raw_stream=true` 等价于关闭 device/codec/frame meta，码流直出。
+4. **MediaCodec csd-0 用 3 字节起始码**（`00 00 01 67`），NAL 扫描必须兼容 3/4 字节，
+   否则 SPS 漏检（首次自测误判"缺 SPS"）。
+5. server 源码确认：v2.4 服务端**从不读客户端任何字节**，无需发握手数据。
+
+**M2 预估**：H.264 → MP4（复用 mp4merge 的 box 思路自研 mux，写入 SPS/PPS 为 avcC）。
+
+## D-070　scrcpy M2 MP4 封装完成（2026-12-04）
+
+**日期**：2026-12-04　**状态**：M2 完成，M3 待做
+
+**实现**：新增 `src/mp4mux.py`（纯 Python 最小 H.264→MP4 mux，约 220 行）；
+`scrcpy_record.py` 增加 `mode="mp4"`（完整协议解析）；`--scrcpy-test <serial> [secs] mp4`
+走 M2 路径并用 `analyze_mp4_video` 做质量验收；录制前自动 `wake_screen()`。
+
+**MP4 结构**：`ftyp(isom/iso2/avc1) + mdat + moov`；avc1+avcC（SPS/PPS 从 config 包提取）；
+stts 用真实 PTS 差分（timescale=1_000_000 微秒，**原生 VFR**，不再需要 normalize_mp4_cfr）；
+stss 标记关键帧；单 chunk（stsc 一条 + stco 一个，偏移预计算 36=ftyp28+mdat头8）。
+
+**关键协议发现（重要，勿再踩）**：
+scrcpy（内嵌 server 实测行为）**帧头 u64 的最高两位是标志位**：
+`bit63 = config 包`（负载为 SPS/PPS）、`bit62 = 关键帧`、低 56 位 = 微秒 PTS
+（uptime 基准，差分即可）。**不是**旧文档所说的「PTS=-1 表示 config」。
+测试确认：config 包值 0x8000000000000000（负载 NAL=[7,8]）、关键帧 0x4000000000xxxxxx
+（负载 NAL=[5]）、普通帧高位为 0。
+
+**验证**（双设备）：
+| 设备 | 结果 |
+|---|---|
+| 手机 985465d0（Android 14，唤醒+滑动注入） | 115 帧 / 5.90s / fps 19.5 / max_gap 0.12s，[OK] |
+| 盒子 192.168.76.73（Amlogic） | 49 帧 / 5.80s / fps 8.4 / max_gap 2.20s（电视桌面静态画面，编码器只在画面变化时出帧），[OK] |
+| M1 raw 模式回归 | 75 P 帧 + SPS/PPS/IDR，[OK] |
+
+**结论与注意**：
+1. 静态画面 fps 低（8~20）是**编码器重复帧抑制**的固有行为，不是 mux 缺陷；
+   方案的「fps≥25」验收需动态画面（自测已内置滑动注入 + 唤醒）。
+2. VFR 时间轴真实还原了编码节奏；max_gap 大的段落播放器可能判卡顿——
+   M4 UI 集成时可提供「导出 CFR」（对本 mux 直接改写 stts 等间隔，比 screenrecord 路径干净）。
+3. MP4 结构自检通过：box 布局连续、stco 偏移正确、analyze_mp4_video 可解析。
+
+## D-071　scrcpy M3+M4 合并完成：音频与录制页 UI 集成（2026-12-04）
+
+**日期**：2026-12-04　**状态**：M1~M4 全部完成，scrcpy 内嵌录制主线闭环
+
+**实现**：
+1. `src/mp4mux.py` 增加音频轨：`set_audio_config(asc)` + `add_audio_frame(pts_us, data)`，
+   mp4a+esds（AudioSpecificConfig 嵌入）、音频 trak（timescale=采样率、AAC 每帧 1024 tick）、
+   双 stco；顺带修复 minf 中误放 hdlr 的规范瑕疵（移回 mdia）。
+2. `src/scrcpy_record.py` 集成音频：`audio=True` 时双 socket（video+audio），AAC 编解码器；
+   selectors 双 socket 状态机 `_pump_mp4`；音频异常自动 `_drop_audio`（保留纯视频轨道 +
+   记警告），视频异常记 `stream_error` 停止收流但保留已完成帧。
+3. `adbtool.py` 录制页 UI（M4）：引擎下拉框（screenrecord/scrcpy）+ 音频复选框 +
+   `_sync_engine()`（scrcpy 时锁定 MP4 格式与合并选项）+ `_launch_scrcpy()`（worker job
+   全程 try/except 保证 stop() 清理，失败自动回退 screenrecord 一次）+ 配置持久化
+   `rec_engine`/`rec_audio`；`_finish` 含音频轨时跳过 CFR 规整（避免音画不同步）。
+4. `--scrcpy-test <serial> [secs] mp4 audio` 四段式自测入口。
+
+**音频协议关键发现（勿再踩）**：
+1. 双 socket accept 顺序固定 video→audio；`send_dummy_byte=true` 时**仅第一条 socket
+   （video）有 1 字节探活**，两条 socket 连完 server 才发任何数据——先连满再读，否则死锁。
+2. 音频 socket 首 4 字节判别：`00000000`=流被禁用（继续收视频）、`00000001`=致命、
+   其余=codec id（AAC 实测 `0x61616380`）。
+3. **探活字节可能吃掉 disable code 的首字节**（盒子 Android 6 实测读到 3/4 字节超时）——
+   `_connect_ready` 返回已消费字节并拼回缓冲。
+4. `writeDisableStream` 是 server 端协议化失败信号，不是错误。
+
+**已知设备限制（文档化，无解）**：MIUI（小米 2107119DC / Android 14）shell uid 音频捕获
+返回**静态垃圾数据**——播放捕获与麦克风两种模式皆然，播放真实音频时字节流完全相同。
+处理：UI 标注音频为实验特性，运行时垃圾音频无法可靠检测，靠"自动降级 + 警告"兜底；
+纯净音频需 scrcpy 桌面版转发（超内嵌范围）。盒子 Android 6 < 11 正确报告"音频不可用"。
+
+**验证**（双设备 + 合成数据）：
+| 项 | 结果 |
+|---|---|
+| 手机 GUI 全链路 scrcpy 录制（含音频） | 部分保留 + mp4a=True + CFR 跳过 + 2 条警告正确展示，[OK]（降级路径符合设计） |
+| 手机 scrcpy 纯视频回归 | [OK] |
+| 盒子 scrcpy 音频 | 正确识别 Android 6 "音频不可用"，[OK] |
+| 合成数据双轨 mux | 90 视频帧 + 140 AAC 帧 → 双 trak、analyze 3.0s/30fps、stco 正确，[OK] |
+| 泄漏检查 | 无僵尸 server 进程、无残留 adb forward，[OK] |
+
+**遗留可选项**：「导出 CFR」（对本 mux 直接改写 stts 等间隔即可，比 screenrecord 路径
+干净）未实现——含音频轨文件本就跳过 CFR，优先级低，留待有用户反馈再做。

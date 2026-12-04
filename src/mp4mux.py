@@ -1,0 +1,324 @@
+# -*- coding: utf-8 -*-
+"""最小 H.264(+AAC) → MP4 封装（scrcpy M2/M3，纯 Python，不引第三方库）。
+
+职责
+----
+把 scrcpy 收到的 Annex-B H.264 帧序列（含 SPS/PPS config、逐帧 PTS，微秒）
+与可选的 AAC 帧序列封装成可直接播放的 MP4：
+
+- ftyp + mdat + moov 三段式；moov 写在 mdat 之后，stco 偏移预先推算。
+- 视频轨：avc1 采样条目 + avcC（SPS/PPS 从 config 包提取，起始码已剥离）；
+  样本数据为 AVCC 格式（每 NAL 前加 4 字节大端长度）。
+- 音频轨（可选）：mp4a 采样条目 + esds（AudioSpecificConfig）；
+  每个数据包 = 一个裸 AAC 帧（MediaCodec 输出无 ADTS）。
+- stts 用真实 PTS 差分 → 天然支持 VFR；视频 timescale=1_000_000（微秒），
+  音频 timescale=采样率（Hz，AAC 每样本 1024 tick）；stss 标记视频 IDR。
+- 每轨一个 chunk（视频在前、音频在后），stsc 各一条 + stco 各一个。
+- 文件布局：ftyp + mdat(视频样本+音频样本) + moov(视频trak+音频trak)。
+
+设计参考了项目内 mp4merge.py 的经验教训：
+**stts 时间单位是 mdhd 的 timescale，不是 mvhd 的**。
+"""
+
+import struct
+from pathlib import Path
+
+_AAC_FREQ = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050,
+             16000, 12000, 11025, 8000, 7350]
+
+
+class MuxError(RuntimeError):
+    pass
+
+
+# ---------- 基础 box 构造 ----------
+
+def _box(btype: bytes, payload: bytes) -> bytes:
+    return struct.pack(">I", 8 + len(payload)) + btype + payload
+
+
+def _full(btype: bytes, version: int, flags: int, payload: bytes) -> bytes:
+    return _box(btype, struct.pack(">B3s", version, flags.to_bytes(3, "big")) + payload)
+
+
+_MATRIX = struct.pack(">9I", 0x00010000, 0, 0, 0, 0x00010000, 0, 0, 0, 0x40000000)
+
+
+def _split_annexb(data: bytes):
+    """切分 Annex-B 裸流为 NAL 列表（剥离起始码，兼容 3/4 字节）。"""
+    nals = []
+    i, n = 0, len(data)
+    while i < n:
+        j = data.find(b"\x00\x00\x01", i)
+        if j < 0:
+            break
+        start = j + 3
+        k = data.find(b"\x00\x00\x01", start)
+        if k < 0:
+            end = n
+        else:
+            # 4 字节起始码 = 多一个 0x00，归属下一个 NAL 的起始码
+            end = k - 1 if k > 0 and data[k - 1] == 0 else k
+        nal = data[start:end]
+        if nal:
+            nals.append(nal)
+        i = end
+    return nals
+
+
+def _avcc_from_sample(nals) -> bytes:
+    """Annex-B NAL 列表 → AVCC 样本（4 字节大端长度前缀）。"""
+    return b"".join(struct.pack(">I", len(nal)) + nal for nal in nals)
+
+
+def _build_avcc(sps: bytes, pps: bytes) -> bytes:
+    payload = (b"\x01"
+               + sps[1:4]                    # profile/compat/level
+               + b"\xff"                     # NALU length size - 1 = 3
+               + b"\xe1"                     # reserved | numSPS = 1
+               + struct.pack(">H", len(sps)) + sps
+               + b"\x01"                     # numPPS
+               + struct.pack(">H", len(pps)) + pps)
+    return _box(b"avcC", payload)
+
+
+def _parse_asc(asc: bytes):
+    """解析 AudioSpecificConfig → (采样率, 声道数, object_type)。"""
+    if len(asc) < 2:
+        raise MuxError("AudioSpecificConfig 过短")
+    b0, b1 = asc[0], asc[1]
+    aot = (b0 >> 3) & 0x1F
+    freq_idx = ((b0 & 0x07) << 1) | (b1 >> 7)
+    channels = (b1 >> 3) & 0x0F
+    if freq_idx == 0x0F:
+        raise MuxError("暂不支持显式采样率的 AudioSpecificConfig")
+    freq = _AAC_FREQ[freq_idx] if freq_idx < len(_AAC_FREQ) else 44100
+    return freq, channels or 2, aot
+
+
+def _build_esds(asc: bytes, max_bitrate=192000):
+    """AudioSpecificConfig → esds box（Descriptor 长度均 <128，单字节编码）。"""
+    dsi = b"\x05" + bytes([len(asc)]) + asc                      # DecSpecificInfo
+    dcd = (b"\x04" + bytes([13 + len(dsi)])                       # DecoderConfigDescriptor
+           + b"\x40"                                              # objectTypeIndication: AAC
+           + b"\x15"                                              # streamType=audio(5)<<2|reserved
+           + b"\x00\x00\x00"                                      # bufferSizeDB
+           + struct.pack(">I", max_bitrate)
+           + struct.pack(">I", max_bitrate)
+           + dsi)
+    esd = (b"\x03" + bytes([3 + len(dcd)])                         # ES_Descriptor
+           + struct.pack(">H", 1)                                  # ES_ID
+           + b"\x00"                                               # flags
+           + dcd
+           + b"\x06\x01\x02")                                      # SLConfigDescriptor
+    return _full(b"esds", 0, 0, esd)
+
+
+class H264Mp4Muxer:
+    """聚合 scrcpy 帧 → finalize() 时一次性写出 MP4。"""
+
+    def __init__(self, width=0, height=0):
+        self.width = int(width)
+        self.height = int(height)
+        self.sps = None
+        self.pps = None
+        self._pts = []          # 视频帧 PTS（微秒）
+        self._samples = []      # 视频 AVCC 样本数据
+        self._sync = []         # IDR 帧序号（1 起始）
+        self._asc = None        # AudioSpecificConfig
+        self._a_pts = []        # 音频帧 PTS（微秒）
+        self._a_samples = []    # AAC 帧数据（裸帧，无 ADTS）
+        self._finalized = False
+
+    # ---------- 输入 ----------
+
+    def set_config(self, annexb: bytes):
+        """从 scrcpy 视频 config 包（Annex-B SPS/PPS）提取参数集。"""
+        for nal in _split_annexb(annexb):
+            t = nal[0] & 0x1F
+            if t == 7:
+                self.sps = nal
+            elif t == 8:
+                self.pps = nal
+
+    def set_audio_config(self, asc: bytes):
+        """记录音频 config 包（AudioSpecificConfig，AAC 通常 2 字节）。"""
+        self._asc = bytes(asc)
+
+    def add_frame(self, pts_us: int, annexb: bytes, key=None):
+        """加入一个视频帧（Annex-B），pts_us 为微秒时间戳。
+
+        key=None 时按 NAL 类型自动判断 IDR；调用方若已从帧头标志位得知关键帧，
+        可显式传入 True/False。
+        """
+        nals = _split_annexb(annexb)
+        if not nals:
+            return
+        self._pts.append(int(pts_us))
+        self._samples.append(_avcc_from_sample(nals))
+        if key is None:
+            key = any((nal[0] & 0x1F) == 5 for nal in nals)
+        if key:
+            self._sync.append(len(self._samples))  # 1 起始序号
+
+    def add_audio_frame(self, pts_us: int, data: bytes):
+        """加入一个 AAC 帧（裸帧）。必须先 set_audio_config。"""
+        if not data:
+            return
+        self._a_pts.append(int(pts_us))
+        self._a_samples.append(bytes(data))
+
+    @property
+    def audio_ready(self):
+        return bool(self._asc and self._a_samples and self._a_pts)
+
+    # ---------- 内部：轨构造 ----------
+
+    def _stts_bytes(self, deltas):
+        entries = []
+        for d in deltas:
+            if entries and entries[-1][1] == d:
+                entries[-1][0] += 1
+            else:
+                entries.append([1, d])
+        payload = struct.pack(">I", len(entries))
+        payload += b"".join(struct.pack(">II", c, d) for c, d in entries)
+        return _full(b"stts", 0, 0, payload)
+
+    def _video_trak(self, first_chunk_off):
+        n = len(self._samples)
+        deltas = [0] * n
+        for i in range(1, n):
+            deltas[i] = max(self._pts[i] - self._pts[i - 1], 1)
+        deltas[0] = deltas[1] if n > 1 else 33333
+        total_us = sum(deltas)
+
+        stsd_entry = (
+            b"\x00" * 6 + struct.pack(">H", 1)
+            + struct.pack(">HH", 0, 0)
+            + b"\x00" * 12
+            + struct.pack(">HH", self.width, self.height)
+            + struct.pack(">II", 0x00480000, 0x00480000)
+            + struct.pack(">I", 0)
+            + struct.pack(">H", 1)
+            + b"\x00" * 32
+            + struct.pack(">HH", 0x0018, 0xFFFF)
+            + _build_avcc(self.sps, self.pps))
+        avc1 = struct.pack(">I", 8 + len(stsd_entry)) + b"avc1" + stsd_entry
+        stsd = _full(b"stsd", 0, 0, struct.pack(">I", 1) + avc1)
+
+        stss = _full(b"stss", 0, 0, struct.pack(">I", len(self._sync)) + b"".join(
+            struct.pack(">I", s) for s in self._sync))
+        stsc = _full(b"stsc", 0, 0, struct.pack(">III", 1, n, 1))
+        stsz = _full(b"stsz", 0, 0, struct.pack(">II", 0, n)
+                     + b"".join(struct.pack(">I", len(s)) for s in self._samples))
+        stco = _full(b"stco", 0, 0, struct.pack(">II", 1, first_chunk_off))
+        stbl = _box(b"stbl", stsd + self._stts_bytes(deltas) + stss + stsc + stsz + stco)
+
+        vmhd = _full(b"vmhd", 0, 1, struct.pack(">HHH", 0, 0, 0))
+        dref = _full(b"dref", 0, 0, struct.pack(">I", 1) + _full(b"url ", 0, 1, b""))
+        dinf = _box(b"dinf", dref)
+        hdlr = _full(b"hdlr", 0, 0, struct.pack(">I", 0) + b"vide"
+                     + b"\x00" * 12 + b"VideoHandler\x00")
+        mdhd = _full(b"mdhd", 0, 0, struct.pack(">IIII", 0, 0, 1000000, total_us)
+                     + struct.pack(">HH", 0x55C4, 0))
+        minf = _box(b"minf", vmhd + dinf + stbl)
+
+        ms = total_us // 1000
+        tkhd = _full(b"tkhd", 0, 3, struct.pack(">IIIII", 0, 0, 1, 0, ms)
+                     + b"\x00" * 8 + struct.pack(">HHHH", 0, 0, 0, 0)
+                     + _MATRIX
+                     + struct.pack(">II", self.width << 16, self.height << 16))
+        return _box(b"trak", tkhd + _box(b"mdia", mdhd + hdlr + minf)), ms
+
+    def _audio_trak(self, first_chunk_off):
+        freq, channels, _aot = _parse_asc(self._asc)
+        n = len(self._a_samples)
+        # PTS 微秒 → tick（采样率）；累积换算避免漂移
+        base = self._a_pts[0]
+        ticks = [round((p - base) * freq / 1_000_000) for p in self._a_pts]
+        deltas = [0] * n
+        for i in range(1, n):
+            deltas[i] = max(ticks[i] - ticks[i - 1], 1)
+        deltas[0] = 1024  # AAC 一帧 1024 tick
+
+        stsd_entry = (
+            b"\x00" * 6 + struct.pack(">H", 1)
+            + b"\x00" * 8                                   # reserved
+            + struct.pack(">HH", channels, 16)              # channelcount / samplesize
+            + struct.pack(">HH", 0, 0)                      # pre_defined / reserved
+            + struct.pack(">I", freq << 16)                 # samplerate (16.16)
+            + _build_esds(self._asc))
+        mp4a = struct.pack(">I", 8 + len(stsd_entry)) + b"mp4a" + stsd_entry
+        stsd = _full(b"stsd", 0, 0, struct.pack(">I", 1) + mp4a)
+
+        stsc = _full(b"stsc", 0, 0, struct.pack(">III", 1, n, 1))
+        stsz = _full(b"stsz", 0, 0, struct.pack(">II", 0, n)
+                     + b"".join(struct.pack(">I", len(s)) for s in self._a_samples))
+        stco = _full(b"stco", 0, 0, struct.pack(">II", 1, first_chunk_off))
+        stbl = _box(b"stbl", stsd + self._stts_bytes(deltas) + stsc + stsz + stco)
+
+        smhd = _full(b"smhd", 0, 0, struct.pack(">HH", 0, 0))
+        dref = _full(b"dref", 0, 0, struct.pack(">I", 1) + _full(b"url ", 0, 1, b""))
+        dinf = _box(b"dinf", dref)
+        hdlr = _full(b"hdlr", 0, 0, struct.pack(">I", 0) + b"soun"
+                     + b"\x00" * 12 + b"SoundHandler\x00")
+        media_us = sum(deltas) * 1_000_000 // freq
+        mdhd = _full(b"mdhd", 0, 0, struct.pack(">IIII", 0, 0, freq, sum(deltas))
+                     + struct.pack(">HH", 0x55C4, 0))
+        minf = _box(b"minf", smhd + dinf + stbl)
+
+        ms = media_us // 1000
+        tkhd = _full(b"tkhd", 0, 3, struct.pack(">IIIII", 0, 0, 2, 0, ms)
+                     + b"\x00" * 8 + struct.pack(">HHHH", 0, 0, 0x0100, 0)
+                     + _MATRIX
+                     + struct.pack(">II", 0, 0))
+        return _box(b"trak", tkhd + _box(b"mdia", mdhd + hdlr + minf)), ms
+
+    # ---------- 输出 ----------
+
+    def finalize(self, out_path) -> Path:
+        if self._finalized:
+            raise MuxError("muxer 已 finalize")
+        if not self.sps or not self.pps:
+            raise MuxError("缺少 SPS/PPS（未收到 config 包）")
+        if not self._samples:
+            raise MuxError("没有视频帧")
+        with_audio = self.audio_ready
+
+        ftyp = _box(b"ftyp", b"isom" + struct.pack(">I", 512) + b"isom" + b"iso2" + b"avc1")
+        video_off = len(ftyp) + 8
+        video_trak, video_ms = self._video_trak(video_off)
+        video_bytes = sum(len(s) for s in self._samples)
+
+        traks = [video_trak]
+        total_ms = video_ms
+        if with_audio:
+            audio_off = video_off + video_bytes
+            audio_trak, audio_ms = self._audio_trak(audio_off)
+            traks.append(audio_trak)
+            total_ms = max(total_ms, audio_ms)
+        next_track = 3 if with_audio else 2
+
+        mvhd = _full(b"mvhd", 0, 0, struct.pack(">IIII", 0, 0, 1000, total_ms)
+                     + struct.pack(">IHh", 0x00010000, 0x0100, 0)
+                     + b"\x00" * 10 + _MATRIX
+                     + b"\x00" * 24 + struct.pack(">I", next_track))
+        moov = _box(b"moov", mvhd + b"".join(traks))
+
+        mdat_payload = video_bytes
+        if with_audio:
+            mdat_payload += sum(len(s) for s in self._a_samples)
+
+        out = Path(out_path)
+        with open(out, "wb") as f:
+            f.write(ftyp)
+            f.write(struct.pack(">I", 8 + mdat_payload) + b"mdat")
+            for s in self._samples:
+                f.write(s)
+            if with_audio:
+                for s in self._a_samples:
+                    f.write(s)
+            f.write(moov)
+        self._finalized = True
+        return out

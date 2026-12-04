@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""发布 ADB Screen Tool v1.12.0 到 GitHub（走 REST API，绕开 git 传输层被代理阻断的问题）。
+"""发布 ADB Screen Tool v1.13.0 到 GitHub（走 REST API，绕开 git 传输层被代理阻断的问题）。
 
 流程：
   1. 从本地 Git 凭据管理器取出 github.com 的 PAT（只在内存中出现，不落盘、不入 argv）
@@ -20,7 +20,7 @@ import urllib.request
 
 OWNER = "st800820"
 REPO = "adb-screen-tool"
-TAG = "v1.12.0"
+TAG = "v1.13.0"
 API = f"https://api.github.com/repos/{OWNER}/{REPO}"
 UPLOAD = f"https://uploads.github.com/repos/{OWNER}/{REPO}/releases"
 
@@ -38,13 +38,17 @@ FILES = {
     "src/adbtool.py": "100644",
     "src/mp4merge.py": "100644",
     "src/applabel.py": "100644",
+    "src/scrcpy_record.py": "100644",
+    "src/mp4mux.py": "100644",
     "docs/03_UI设计说明.md": "100644",
+    "docs/scrcpy集成方案.md": "100644",
     "docs/development/DECISIONS.md": "100644",
     "docs/development/RISKS.md": "100644",
     "assets/app.ico": "100644",
     "assets/app-logo.png": "100644",
     "assets/app-logo-full.png": "100644",
     "assets/app-wordmark.png": "100644",
+    "assets/scrcpy-server.jar": "100644",
     "assets/make_icon.py": "100755",
     "assets/screenshots/01_设备信息.png": "100644",
     "assets/screenshots/02_屏幕截取.png": "100644",
@@ -64,27 +68,38 @@ FILES = {
 # v1.5.0 的旧英文名截图已在首次发版时移除，故此处必须保持为空。
 DELETES = ()
 
-RELEASE_BODY = """## v1.12.0
+RELEASE_BODY = """## v1.13.0
 
-**遥控器细节调整 + 预设/宏布局修正**；同时产出 scrcpy 内嵌录制方案。
+**scrcpy 内嵌录制全量落地 + 对标开心电视助手的体验升级**；本版为功能大版本。
 
-### 改进
+### scrcpy 内嵌录制（新增，详见 docs/scrcpy集成方案.md）
 
-- 遥控器卡片去掉顶部提示文字，按键网格直接贴着标题，节省一行高度。
-- 按键图标移到**文字左侧**（符合常见阅读习惯）；电源、息屏、清理后台等破坏性/危险动作的图标改为**红色**。
-- 「应用启动预设」与「按键宏」两卡改为**等宽平均分布**，并在底部各加一条 ≥30px 的状态区
-  （预设显示数量与用法、宏显示录制提示），不再出现一高一矮、文字被裁。
+- 屏幕录制页新增引擎选项：**screenrecord（系统） / scrcpy（内嵌 scrcpy 2.4）**，可持久化。
+- scrcpy 引擎支持 **MP4 封装**与**音频录制**（Android 11+，AAC；音频不可用时自动降级
+  为纯视频并提示；MIUI 部分 ROM 的 shell 层音频捕获存在设备侧限制，已标注实验特性）。
+- 自研 `mp4mux.py` 纯 Python MP4 封装（avc1+avcC、mp4a+esds、原生 VFR、关键帧表），
+  含音频轨的导出自动跳过 CFR 规整以保持音画同步。
+- 失败自动回退 screenrecord 一次；自测入口 `--scrcpy-test <serial> [secs] [mp4] [audio]`。
 
-### scrcpy（下一步主线）
+### 界面与体验（对标开心电视助手 9.6 借鉴迭代）
 
-已产出 `docs/scrcpy集成方案.md`：内嵌 `scrcpy-server.jar`（约 90KB，仍是单文件）、
-自研 socket 收流与 H.264→MP4 封装，分 M1~M4 四阶段（收流落盘 → MP4 无音频 → 音频(Android 11+) → UI 集成）。
-本轮只落方案，代码在下一版实现。
+- **全局搜索框**（侧栏顶部）：输入即搜功能导航与已加载应用，回车/点击直达并自动定位。
+- **设备列表卡片化**：连接条设备下拉改为卡片按钮 + 卡片式设备列表对话框
+  （USB/网络标识、彩色状态徽章、当前设备高亮、在线即点选、可刷新）。
+- **性能监控**：新增 CPU/内存/电池/存储**四环仪表**与**设备温度**卡 + 温度趋势曲线；
+  新增上行速率卡（并修复原「下行速率」实为上行读数的标定错误），CSV 增加上行与温度列。
+- **设备信息**：18 项键值改为「值右对齐加粗」风格；Root 状态彩色高亮
+  （已 root/疑似 橙色、未 root 绿色、未知 灰色）。
+- **遥控器**：电源图标重画为标准 ⏻、息屏/快退/快进图标越界修复，图标不再被裁切。
+- **文件传输**：设备目录新增「浏览」按钮，弹出目录树对话框（双击进入/上级/常用路径/
+  选定回填）；修复 /sdcard 符号链接在老版本 Android 上列不出内容的问题
+  （沿链接链递归解析）与 Android 6 toolbox 6 字段 ls 格式解析（主表历史 bug 一并修复）。
 
 ### 验证
 
-- `--selftest-net` 正常；`--render` 10 页正常；`--check` 通过。
-- 产物 29,177,190 字节，SHA256 `c484c140363be2248b641d91128e01a75dd44d36af8a9f0676a474ea64fe6c52`。
+- 双真机冒烟：Android 14 手机（raw / MP4 / MP4+音频）与 Android 6 盒子（MP4）全通过。
+- 离屏 GUI 回归：搜索 8 项断言、目录浏览三设备、性能页温度采样、设备信息页渲染均通过。
+- 产物约 28 MB。
 
 > 本软件仅用于自有设备的运维与调试；使用者需自行确保操作符合所在组织的合规要求。
 """
@@ -162,7 +177,7 @@ def main() -> None:
     # 3) 建树 + 提交
     _, tree = api("POST", f"{API}/git/trees", {"base_tree": base_tree, "tree": entries})
     _, new_commit = api("POST", f"{API}/git/commits", {
-        "message": "fix(v1.12.0): 遥控器去掉提示行、图标移回文字左侧并对危险键用红色 + 预设与按键宏等宽且状态区加高 + 新增 scrcpy 内嵌集成方案文档",
+        "message": "feat(v1.13.0): scrcpy 内嵌录制引擎（MP4+音频，自动降级与回退）+ 全局搜索框 + 设备列表卡片化 + 性能四环仪表与温度趋势 + 设备信息键值右对齐加粗与 Root 彩色高亮 + 设备目录浏览对话框（符号链接链与 toolbox 6 字段解析修复）",
         "tree": tree["sha"],
         "parents": [base_sha],
     })

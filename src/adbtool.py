@@ -37,6 +37,7 @@ from pathlib import Path
 
 from PySide6.QtCore import (
     Qt, QTimer, QRunnable, QObject, Signal, QThreadPool, QSize, QRectF, QPointF, QTime,
+    QPoint,
 )
 from PySide6.QtGui import (
     QIcon, QPixmap, QImage, QPainter, QPen, QColor, QFont, QPainterPath, QBrush,
@@ -50,6 +51,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QScrollArea, QFrame, QSizePolicy, QSplitter, QTabWidget,
     QProgressBar, QDialog, QFormLayout, QRadioButton, QButtonGroup,
     QAbstractSpinBox, QCalendarWidget, QTimeEdit, QDialogButtonBox, QInputDialog, QMenu,
+    QAbstractItemView,
 )
 from PySide6.QtCore import QUrl
 
@@ -64,7 +66,7 @@ except Exception:  # pragma: no cover
 
 
 APP_NAME = "ADB Screen Tool"
-APP_VERSION = "1.12.0"
+APP_VERSION = "1.13.0"
 APP_AUTHOR = "涛声依旧"
 APP_EMAIL = "st800820@gmail.com"
 APP_REPO = "https://github.com/st800820/adb-screen-tool"
@@ -168,6 +170,9 @@ class Config:
         "known_devices": [],       # [{"serial": "...", "name": "...", "last": "..."}]
         # 录制后是否把 VFR 时间表规整为 CFR
         "rec_cfr": True,
+        # 录制引擎：screenrecord（默认）/ scrcpy（实验，可录内部音频）
+        "rec_engine": "screenrecord",
+        "rec_audio": False,        # scrcpy 引擎是否录制内部音频
         # 版本检查
         "auto_check_update": True,
         "skip_version": "",
@@ -1910,6 +1915,8 @@ class RecordPage(BasePage):
 
         self._proc = None
         self._stop_flag = False
+        self._scrcpy_fallback = False
+        self._engine = "screenrecord"
         self._timer = None
         self._pending_timer = None
         self._sched_timer = None
@@ -1964,6 +1971,30 @@ class RecordPage(BasePage):
         brow.addWidget(QLabel("Mbps"))
         brow.addStretch(1)
         _lay.addLayout(brow)
+
+        _lay.addWidget(self._lbl("录制引擎"))
+        self.engine_combo = QComboBox()
+        self.engine_combo.addItem("screenrecord（默认，兼容性最好）", "screenrecord")
+        self.engine_combo.addItem("scrcpy 内嵌（实验：可录内部音频，仅 MP4）", "scrcpy")
+        self.engine_combo.setObjectName("FieldInput")
+        try:
+            cur = self.main.cfg["rec_engine"]
+            idx = self.engine_combo.findData(cur)
+            if idx >= 0:
+                self.engine_combo.setCurrentIndex(idx)
+        except Exception:
+            pass
+        self.engine_combo.currentIndexChanged.connect(self._sync_engine)
+        _lay.addWidget(self.engine_combo)
+
+        self.chk_audio = QCheckBox("录制内部音频（实验：Android 11+，部分机型不支持）")
+        self.chk_audio.setChecked(bool(self.main.cfg["rec_audio"]))
+        self.chk_audio.setToolTip(
+            "scrcpy 引擎专属：通过内嵌 scrcpy server 采集设备内部音频并封装进 MP4。\n"
+            "需要 Android 11+；部分 MIUI 机型系统限制音频捕获，开启后会自动降级为无声录制并提示。\n"
+            "screenrecord 引擎本身不支持录音，此选项对其无效。")
+        self.chk_audio.toggled.connect(lambda _: self._persist_rec_cfg())
+        _lay.addWidget(self.chk_audio)
 
         _lay.addWidget(hline())
 
@@ -2202,8 +2233,11 @@ class RecordPage(BasePage):
             "Android 11+ 在息屏或锁屏状态下会拒绝录制，程序已自动在开始前唤醒屏幕并解除锁屏。"
             "定时方式可选立即、延迟、每日、指定开始时间、开始+结束时段（结束时刻到达自动停止），"
             "定时生效期间请保持软件运行。\n"
-            "关于声音：设备端 screenrecord 不采集音频，Android 10 及以下系统层面就无法抓内部音频；"
-            "如需画面+声音，建议 Android 11+ 设备用 scrcpy --record（音频转发），本工具暂不内置。")
+            "关于声音：设备端 screenrecord 不采集音频，Android 10 及以下系统层面就无法抓内部音频。\n"
+            "scrcpy 内嵌引擎（录制引擎下拉选择，实验特性）通过内嵌 scrcpy server 录制，"
+            "支持勾选「录制内部音频」把声音一起封装进 MP4（需 Android 11+）；"
+            "设备不支持音频或捕获异常时自动降级为无声录制并提示，录制失败会自动回退 screenrecord 引擎。"
+            "含音频轨的文件不会做 CFR 规整（避免音画不同步）。")
         note.setObjectName("Hint")
         note.setWordWrap(True)
         right.add(note)
@@ -2225,6 +2259,13 @@ class RecordPage(BasePage):
         self.update_name_preview()
 
     # ---------------- 小工具 ----------------
+    def _sync_engine(self):
+        """scrcpy 引擎只输出 MP4 且不产生分段，锁定格式与合并选项。"""
+        is_scrcpy = (self.engine_combo.currentData() == "scrcpy")
+        self.fmt_combo.setEnabled(not is_scrcpy)
+        self.merge_check.setEnabled(not is_scrcpy)
+        self._persist_rec_cfg()
+
     @staticmethod
     def _lbl(text):
         l = QLabel(text)
@@ -2292,6 +2333,10 @@ class RecordPage(BasePage):
             self.main.cfg["rec_start"] = self.start_picker.dateTime().isoformat(timespec="seconds")
             self.main.cfg["rec_end"] = self.end_picker.dateTime().isoformat(timespec="seconds")
             self.main.cfg["rec_merge"] = bool(self.merge_check.isChecked())
+            if hasattr(self, "engine_combo"):
+                self.main.cfg["rec_engine"] = self.engine_combo.currentData() or "screenrecord"
+            if hasattr(self, "chk_audio"):
+                self.main.cfg["rec_audio"] = bool(self.chk_audio.isChecked())
         except Exception:
             pass
 
@@ -2304,6 +2349,7 @@ class RecordPage(BasePage):
             return
         mode = self.schedule_combo.currentData()
         self._stop_flag = False
+        self._scrcpy_fallback = False
         self._armed = False
         self._fired = False
         self._end_at = None
@@ -2420,19 +2466,23 @@ class RecordPage(BasePage):
 
         def prep():
             adb = self.adb
+            engine = (self.engine_combo.currentData() or "screenrecord")
+            # Android 11+ 息屏 / 锁屏时 screenrecord 会立即以
+            # INVALID_LAYER_STACK 退出（只留 0 字节空文件），必须先唤醒屏幕；
+            # scrcpy 引擎在息屏时编码器几乎不出帧，同样需要唤醒
+            try:
+                adb.wake_screen(serial)
+            except Exception:
+                pass
+            time.sleep(0.8)
+            if engine == "scrcpy":
+                return {}, "mp4", ""
             caps = adb.screenrecord_caps(serial)
             note = ""
             use_ext = ext
             if use_ext == "webm" and not caps.get("webm"):
                 use_ext = "mp4"
                 note = "设备端 screenrecord 不支持 WebM 输出，已自动回退为 MP4"
-            # Android 11+ 息屏 / 锁屏时 screenrecord 会立即以
-            # INVALID_LAYER_STACK 退出（只留 0 字节空文件），必须先唤醒屏幕
-            try:
-                adb.wake_screen(serial)
-            except Exception:
-                pass
-            time.sleep(0.8)
             return caps, use_ext, note
 
         def prep_done(res):
@@ -2450,6 +2500,10 @@ class RecordPage(BasePage):
         self.worker(prep, on_done=prep_done, on_fail=prep_fail)
 
     def _launch(self, base, ext, size, bitrate, duration, target_dir, caps):
+        if (self.engine_combo.currentData() == "scrcpy") and not self._scrcpy_fallback:
+            self._launch_scrcpy(base, ext, size, bitrate, duration, target_dir)
+            return
+        self._engine = "screenrecord"
         self._stop_flag = False
         self._files = []
         self._start_ts = time.time()
@@ -2490,6 +2544,101 @@ class RecordPage(BasePage):
         def fail(e):
             self._finish([], [str(e)])
             self.main.banner.show_msg(f"录制失败：{e}", "err", 9000)
+
+        self.worker(job, on_done=done, on_fail=fail)
+
+    def _launch_scrcpy(self, base, ext, size, bitrate, duration, target_dir):
+        """scrcpy 内嵌引擎：单 MP4 直出本地（数据经 socket 落盘，无设备端临时文件）。"""
+        from scrcpy_record import ScrcpyRecorder
+        self._engine = "scrcpy"
+        self._scrcpy_fallback = False
+        self._stop_flag = False
+        self._files = []
+        self._start_ts = time.time()
+        self._duration = duration
+        self.btn_start.setEnabled(False)
+        self.btn_stop.setEnabled(True)
+        self.progress.setVisible(True)
+        self.progress.setValue(0)
+        self.state_lbl.setText("录制中（scrcpy 引擎）…")
+        self.metric_elapsed.set_value(self._hms(0))
+        self.metric_left.set_value(self._hms(duration) if duration > 0 else "手动停止")
+        self.metric_size.set_value("0.0", "KB")
+        if self._timer:
+            self._timer.stop()
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start(1000)
+        # scrcpy 直出无设备端文件，预览的 screencap 不与录制争抢设备编码器，可照常开启
+        if self.chk_preview.isChecked():
+            self.lbl_preview.setText("正在获取首帧…（设备较慢时需数秒）")
+            self._preview_timer.start(1500)
+
+        # scrcpy 的 max_size 限制较长边：1280x720/720x1280 → 1280，以此类推
+        max_size = 0
+        if size:
+            try:
+                w, h = (int(x) for x in size.lower().split("x"))
+                max_size = max(w, h)
+            except ValueError:
+                max_size = 0
+        want_audio = self.chk_audio.isChecked()
+        serial = self.main.serial
+        out_path = Path(target_dir) / f"{base}.mp4"
+        self._scrcpy_out = out_path
+        self._files = [str(out_path)]  # 让时长/大小指标在录制中就能刷新
+        self._proc = "scrcpy"  # 哨兵：让定时/停止/关闭窗口逻辑视为录制中
+
+        def job():
+            errors = []
+            rec = ScrcpyRecorder(self.adb, serial, asset_path("scrcpy-server.jar"))
+            try:
+                rec.start(out_path, mode="mp4", audio=want_audio,
+                          max_size=max_size, bit_rate=bitrate * 1_000_000)
+                end = time.time() + duration if duration > 0 else None
+                while not self._stop_flag:
+                    if end and time.time() >= end:
+                        break
+                    rec.pump(0.4)
+                rec.stop()
+            except Exception as exc:
+                # 无论哪一步失败都必须清理（杀 server、撤转发），否则设备端残留进程
+                try:
+                    rec.stop()
+                except Exception:
+                    pass
+                raise
+            if rec.stream_error:
+                errors.append(f"视频流中途异常（已保留此前内容）：{rec.stream_error}")
+            if want_audio and not rec.audio_active:
+                errors.append(f"本次未录制音频：{rec.audio_note or '设备不支持'}")
+            files = [str(out_path)] if out_path.exists() and out_path.stat().st_size > 0 else []
+            return files, errors
+
+        def done(result):
+            files, errors = result
+            self._finish(files, errors)
+
+        def fail(e):
+            self._proc = None
+            # 自动回退 screenrecord 引擎（每次启动只回退一次，避免循环）
+            self._scrcpy_fallback = True
+            self.main.banner.show_msg(
+                f"scrcpy 引擎录制失败：{e}，已自动回退 screenrecord 引擎重试", "info", 9000)
+
+            def caps_job():
+                return self.adb.screenrecord_caps(serial)
+
+            def caps_done(caps):
+                self.main.set_busy(False)
+                self._launch(base, "mp4", size, bitrate, duration, target_dir, caps)
+
+            def caps_fail(err):
+                self.main.set_busy(False)
+                self._finish([], [f"回退失败：{err}"])
+
+            self.main.set_busy(True, "回退 screenrecord 引擎…")
+            self.worker(caps_job, on_done=caps_done, on_fail=caps_fail)
 
         self.worker(job, on_done=done, on_fail=fail)
 
@@ -2839,7 +2988,20 @@ class RecordPage(BasePage):
         if self.chk_cfr.isChecked():
             mp4 = [f for f in files if str(f).lower().endswith(".mp4")]
             if mp4:
-                self._normalize_cfr(mp4[0])
+                # 含音频轨的文件（scrcpy 引擎）不能规整 CFR——会破坏音画同步
+                has_audio = False
+                try:
+                    fsize = os.path.getsize(mp4[0])
+                    with open(mp4[0], "rb") as fh:
+                        fh.seek(max(0, fsize - 2 * 1024 * 1024))
+                        has_audio = b"mp4a" in fh.read()
+                except OSError:
+                    pass
+                if has_audio:
+                    self.main.banner.show_msg(
+                        "该文件含音频轨，已跳过 CFR 规整（规整会破坏音画同步）", "info", 8000)
+                else:
+                    self._normalize_cfr(mp4[0])
         val, unit = self._fmt_size(total)
         self.metric_size.set_value(val, unit)
         errors = [e for e in (errors or []) if e]
@@ -3677,6 +3839,354 @@ class AppPage(BasePage):
 
 # ---------------------------------------------------------------- 文件传输页
 
+def _parse_ls_line(line):
+    """解析一行 `ls -la` 输出 → (name, size, mtime, is_dir)；不匹配返回 None。
+
+    兼容两种格式：
+    - toybox（Android 7+，8 字段）：perm links owner group size date time name
+    - toolbox（Android 6，6 字段）：perm owner group date time name（无 size/links）
+    链接行（perm 首字符 l）取 "->" 前的本地名。
+    """
+    parts = line.split()
+    if len(parts) < 6 or line.lstrip().lower().startswith(("total", "总计", "ls:")):
+        return None
+    perm = parts[0]
+    if len(perm) < 9 or perm[0] not in "dlbcps-":
+        return None
+    is_dir = perm[0] == "d"
+    if "->" in parts:
+        idx = parts.index("->")
+        name = parts[idx - 1]          # 链接行：取 "->" 前的本地名
+        size = parts[4] if len(parts) >= 8 else ""
+        mtime = " ".join(parts[5:7]) if len(parts) >= 8 else " ".join(parts[3:5])
+    elif len(parts) >= 8:      # toybox 完整格式
+        size = parts[4]
+        mtime = " ".join(parts[5:7])
+        name = " ".join(parts[7:])
+    else:                      # toolbox 6 字段
+        size = ""
+        mtime = " ".join(parts[3:5])
+        name = " ".join(parts[5:])
+    if not name or name in (".", ".."):
+        return None
+    return name + ("/" if is_dir else ""), size, mtime, is_dir
+
+
+def _ls_dir_listing(adb, path, _seen=None):
+    """`ls -la` 兼容封装：符号链接目录与老版 Android 皆可正确出内容。
+
+    - `/sdcard` 等符号链接：`ls -la` 只输出「链接本身」一行（含 ->），
+      先用 `ls -laL` 解引用直出目标内容；
+    - 老版本（Android 6 toolbox）不支持 -L（报 `ls: Unknown option`），
+      或输出仍是链接行时，解析 `->` 目标路径后沿链接链递归重试
+      （实测盒子 /sdcard 链深可达 4 层；带已访问集合防循环）。
+    失败时返回错误/原始文本（由调用方按「无有效行」呈现）。
+    """
+    path = (path or "").strip() or "/sdcard"
+    if _seen is None:
+        _seen = set()
+
+    def ok(lines):
+        return bool(lines) and not lines[0].startswith("ls:") and not (
+            len(lines) == 1 and "->" in lines[0])
+
+    out = adb.shell(f'ls -laL "{path}"')
+    lines = [x for x in out.splitlines() if x.strip()]
+    if ok(lines):
+        return out
+    out2 = adb.shell(f'ls -la "{path}"')
+    lines2 = [x for x in out2.splitlines() if x.strip()]
+    if ok(lines2):
+        return out2
+    if lines2 and len(lines2) == 1 and "->" in lines2[0]:
+        target = lines2[0].rsplit("->", 1)[1].strip()
+        if target and target not in _seen:
+            _seen.add(target)   # 只记目标：下一层 path 即上一层 target，勿误判为循环
+            return _ls_dir_listing(adb, target, _seen)
+    return out
+
+
+class DeviceCard(QFrame):
+    """设备列表卡片：序列号 + 连接方式 + 状态徽章（对标开心电视助手设备列表）。
+
+    在线设备可点击选中；当前设备以蓝色边框高亮。
+    """
+
+    clicked = Signal(str)
+
+    BADGES = {
+        "device": ("在线", "#15803D", "#DCFCE7"),
+        "offline": ("离线", "#6B7280", "#EEF1F6"),
+        "unauthorized": ("未授权", "#D97706", "#FEF3C7"),
+    }
+
+    def __init__(self, serial, state, current=False, parent=None):
+        super().__init__(parent)
+        self.serial = serial
+        self._online = state == "device"
+        self.setObjectName("DeviceCardItem")
+        border = "2px solid #2563EB" if current else "1px solid #DCE3EC"
+        self.setStyleSheet(
+            f"QFrame#DeviceCardItem{{background:{'#EFF6FF' if current else '#FFFFFF'};"
+            f"border:{border};border-radius:10px;}}"
+            + ("QFrame#DeviceCardItem:hover{border-color:#2563EB;background:#F8FAFC;}"
+               if self._online else ""))
+        if self._online:
+            self.setCursor(Qt.PointingHandCursor)
+            self.setToolTip("点击选择该设备")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 10, 14, 10)
+        lay.setSpacing(10)
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        name = QLabel(serial)
+        name.setStyleSheet(
+            "font-weight:700;font-size:14px;color:#0F172A;background:transparent;border:none;")
+        sub = QLabel("网络设备" if ":" in serial else "USB 设备")
+        sub.setStyleSheet(
+            "font-size:11px;color:#94A3B8;background:transparent;border:none;")
+        col.addWidget(name)
+        col.addWidget(sub)
+        lay.addLayout(col, 1)
+        text, c, cb = self.BADGES.get(state, (state or "未知", "#6B7280", "#EEF1F6"))
+        badge = QLabel(text)
+        badge.setStyleSheet(
+            f"background:{cb};color:{c};border-radius:10px;padding:3px 10px;"
+            "font-size:11px;font-weight:600;border:none;")
+        badge.setAlignment(Qt.AlignCenter)
+        lay.addWidget(badge)
+
+    def mouseReleaseEvent(self, e):
+        if self._online and e.button() == Qt.LeftButton:
+            self.clicked.emit(self.serial)
+        super().mouseReleaseEvent(e)
+
+
+class DeviceListDialog(QDialog):
+    """卡片式设备选择：每台设备一张卡，含刷新；回传 `chosen`。"""
+
+    def __init__(self, adb, current="", parent=None):
+        super().__init__(parent)
+        self.adb = adb
+        self.current = current
+        self.chosen = ""
+        self.setWindowTitle("选择设备")
+        self.resize(430, 10)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 18, 20, 18)
+        root.setSpacing(12)
+
+        head = QHBoxLayout()
+        title = QLabel("设备列表")
+        title.setObjectName("DialogTitle")
+        head.addWidget(title)
+        head.addStretch(1)
+        refresh = QPushButton("刷新")
+        refresh.setObjectName("GhostButton")
+        refresh.clicked.connect(self.reload)
+        head.addWidget(refresh)
+        root.addLayout(head)
+
+        self.cards_lay = QVBoxLayout()
+        self.cards_lay.setSpacing(8)
+        root.addLayout(self.cards_lay)
+
+        hint = QLabel("状态为「在线」的设备可点击选择；未授权设备需在手机上确认 USB 调试授权。")
+        hint.setObjectName("Hint")
+        hint.setWordWrap(True)
+        root.addWidget(hint)
+        self.reload()
+
+    def reload(self):
+        while self.cards_lay.count():
+            it = self.cards_lay.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        try:
+            devs = self.adb.devices()
+        except Exception:
+            devs = []
+        if not devs:
+            empty = QLabel("未发现设备：请检查 USB / 网络 adb 连接后点「刷新」。")
+            empty.setObjectName("Hint")
+            empty.setWordWrap(True)
+            self.cards_lay.addWidget(empty)
+            return
+        for serial, state in devs:
+            card = DeviceCard(serial, state, current=serial == self.current)
+            card.clicked.connect(self._pick)
+            self.cards_lay.addWidget(card)
+
+    def _pick(self, serial):
+        self.chosen = serial
+        self.accept()
+
+
+class DeviceCardButton(QPushButton):
+    """连接条右侧的设备卡片按钮：显示当前设备与状态，点击弹出设备列表。"""
+
+    def __init__(self, parent=None):
+        super().__init__("选择设备", parent)
+        self.setObjectName("DeviceCard")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMinimumWidth(240)
+        self.setFixedHeight(38)
+        self.setToolTip("点击打开设备列表（卡片式选择）")
+
+    def set_device(self, serial="", state="", count=0):
+        if serial:
+            tag = {"device": "在线", "offline": "离线",
+                   "unauthorized": "未授权"}.get(state, state or "在线")
+            self.setText(f"{serial}   ·   {tag}")
+        elif count:
+            self.setText(f"设备列表（{count} 台在线）")
+        else:
+            self.setText("选择设备")
+
+
+class GlobalSearchPopup(QListWidget):
+    """全局搜索结果浮层：随输入实时刷新，回车/点击激活第一项。"""
+
+    result_picked = Signal(object)      # 携带 QListWidgetItem
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("SearchPopup")
+        self.setWindowFlags(Qt.Popup | Qt.FramelessWindowHint)
+        self.itemClicked.connect(self._emit_pick)
+        self.itemActivated.connect(self._emit_pick)
+
+    def _emit_pick(self, item):
+        self.result_picked.emit(item)
+
+    def popup_at(self, anchor_global_pos, min_width, n_results):
+        self.setMinimumWidth(max(min_width, 300))
+        self.setMaximumHeight(min(n_results * 34 + 10, 320))
+        self.adjustSize()
+        self.move(anchor_global_pos)
+        if self.currentRow() < 0:
+            self.setCurrentRow(0)
+        self.show()
+        self.raise_()
+
+
+class RemoteDirDialog(QDialog):
+    """设备目录可视化浏览：双击进入、上级返回、常用路径直达，选定后回填。
+
+    与本地「选择」按钮对等；只列目录（用于选择保存位置）。
+    """
+
+    COMMON = ("/sdcard", "/sdcard/Download", "/sdcard/DCIM", "/sdcard/Pictures")
+
+    def __init__(self, adb, start="/sdcard", parent=None):
+        super().__init__(parent)
+        self.adb = adb
+        self.setWindowTitle("选择设备目录")
+        self.resize(520, 480)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(8)
+
+        path_row = QHBoxLayout()
+        self.path_edit = QLineEdit(start or "/sdcard")
+        self.path_edit.setObjectName("FieldInput")
+        self.path_edit.returnPressed.connect(
+            lambda: self.load(self.path_edit.text()))
+        up = QPushButton("上级")
+        up.setObjectName("GhostButton")
+        up.clicked.connect(self.go_parent)
+        path_row.addWidget(QLabel("当前目录"))
+        path_row.addWidget(self.path_edit, 1)
+        path_row.addWidget(up)
+        lay.addLayout(path_row)
+
+        self.listw = QListWidget()
+        self.listw.itemDoubleClicked.connect(self.enter_dir)
+        self.listw.setToolTip("双击进入子目录")
+        lay.addWidget(self.listw, 1)
+
+        common_row = QHBoxLayout()
+        lbl = QLabel("常用位置")
+        lbl.setObjectName("FieldLabel")
+        common_row.addWidget(lbl)
+        for p in self.COMMON:
+            b = QPushButton(p)
+            b.setObjectName("GhostButton")
+            b.clicked.connect(lambda _, pp=p: self.load(pp))
+            common_row.addWidget(b)
+        common_row.addStretch(1)
+        lay.addLayout(common_row)
+
+        btn_row = QHBoxLayout()
+        ok = QPushButton("选定此目录")
+        ok.setObjectName("PrimaryButton")
+        ok.clicked.connect(self.accept)
+        cancel = QPushButton("取消")
+        cancel.setObjectName("GhostButton")
+        cancel.clicked.connect(self.reject)
+        btn_row.addStretch(1)
+        btn_row.addWidget(ok)
+        btn_row.addWidget(cancel)
+        lay.addLayout(btn_row)
+
+        self.load(self.path_edit.text())
+
+    def go_parent(self):
+        cur = self.path_edit.text().strip().rstrip("/")
+        if cur in ("", "/"):
+            return
+        self.load(cur.rsplit("/", 1)[0] or "/")
+
+    def enter_dir(self, item):
+        if item.data(Qt.UserRole) != "dir":
+            return
+        cur = self.path_edit.text().strip().rstrip("/")
+        self.load(f"{cur}/{item.text().rstrip('/')}")
+
+    def load(self, path):
+        path = (path or "").strip() or "/sdcard"
+        if not path.startswith("/"):
+            path = "/" + path
+        self.path_edit.setText(path)
+        self.listw.clear()
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            out = _ls_dir_listing(self.adb, path)
+            dirs = []
+            for line in out.splitlines():
+                row = _parse_ls_line(line)
+                if row and row[3]:
+                    dirs.append(row[0])
+            dirs.sort(key=str.lower)
+            for name in dirs:
+                it = QListWidgetItem(name)
+                it.setData(Qt.UserRole, "dir")
+                it.setToolTip("双击进入该目录")
+                self.listw.addItem(it)
+            if not dirs:
+                # adb 版本不同错误前缀各异（adb.exe:/a:/error:），
+                # 按关键词匹配而非前缀
+                err = next((l for l in out.splitlines()
+                            if l.strip() and _parse_ls_line(l) is None
+                            and any(k in l.lower() for k in
+                                    ("not found", "error", "denied",
+                                     "no such", "closed"))), None)
+                text = (f"读取失败：{err.strip()[:100]}" if err
+                        else "（无子目录，可直接「选定此目录」）")
+                hint = QListWidgetItem(text)
+                hint.setFlags(Qt.NoItemFlags)
+                self.listw.addItem(hint)
+        except Exception as e:
+            hint = QListWidgetItem(f"读取失败：{str(e)[:100]}")
+            hint.setFlags(Qt.NoItemFlags)
+            self.listw.addItem(hint)
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def selected(self):
+        return self.path_edit.text().strip() or "/sdcard"
+
+
 class FilePanel(BasePage):
     """文件传输面板：原「文件传输」页，现嵌入「远程控制」左列下半部分。"""
 
@@ -3696,10 +4206,15 @@ class FilePanel(BasePage):
         up = QPushButton("上级")
         up.setObjectName("GhostButton")
         up.clicked.connect(self.go_parent)
+        browse = QPushButton("浏览")
+        browse.setObjectName("GhostButton")
+        browse.setToolTip("打开设备目录浏览器，双击逐级选择")
+        browse.clicked.connect(self.pick_remote)
         row.addWidget(QLabel("设备目录"))
         row.addWidget(self.remote_edit, 1)
         row.addWidget(up)
         row.addWidget(refresh)
+        row.addWidget(browse)
         card.add_layout(row)
 
         row2 = QHBoxLayout()
@@ -3744,6 +4259,15 @@ class FilePanel(BasePage):
         if d:
             self.local_edit.setText(d)
 
+    def pick_remote(self):
+        if not self.require_device():
+            return
+        dlg = RemoteDirDialog(self.adb,
+                              self.remote_edit.text().strip() or "/sdcard", self)
+        if dlg.exec() == QDialog.Accepted:
+            self.remote_edit.setText(dlg.selected())
+            self.list_remote()
+
     def open_entry(self, row, _col=0):
         it = self.file_table.item(row, 0)
         if not it or it.data(Qt.UserRole) != "dir":
@@ -3766,18 +4290,12 @@ class FilePanel(BasePage):
         path = self.remote_edit.text().strip() or "/sdcard"
 
         def job():
-            out = self.adb.shell(f"ls -la {path}")
+            out = _ls_dir_listing(self.adb, path)
             rows = []
-            for line in out.splitlines()[1:]:
-                parts = line.split()
-                if len(parts) < 8:
-                    continue
-                name = parts[-1]
-                is_dir = parts[0].startswith("d")
-                if name in (".", ".."):
-                    continue
-                rows.append((name + ("/" if is_dir else ""), "" if is_dir else parts[4],
-                             " ".join(parts[5:8]), is_dir))
+            for line in out.splitlines():
+                row = _parse_ls_line(line)
+                if row:
+                    rows.append(row)
             return rows
 
         def done(rows):
@@ -3915,6 +4433,8 @@ class InfoPage(BasePage):
             v = QLabel("—")
             v.setObjectName("InfoValue")
             v.setWordWrap(True)
+            # 对标开心电视助手：键（卡片标题）左上，值右对齐加粗
+            v.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             c.add(v)
             self.cards[name] = c
             self.fields[name] = v
@@ -4013,6 +4533,16 @@ class InfoPage(BasePage):
                     self.fields[k].setText(v)
             if "Root 状态" in self.fields and getattr(self, "_root_tip", ""):
                 self.fields["Root 状态"].setToolTip(f"判定依据：{self._root_tip}")
+            # Root 状态橙色高亮：已 root / 疑似 root 用警示橙，未 root 正常色
+            if "Root 状态" in self.fields:
+                verdict = data.get("Root 状态", "")
+                lbl = self.fields["Root 状态"]
+                if "未" in verdict:
+                    lbl.setStyleSheet("QLabel#InfoValue{color:#15803D;}")
+                elif verdict == "未知":
+                    lbl.setStyleSheet("QLabel#InfoValue{color:#94A3B8;}")
+                else:
+                    lbl.setStyleSheet("QLabel#InfoValue{color:#D97706;}")
             QTimer.singleShot(0, self._reflow)
 
         self.worker(job, on_done=done,
@@ -5122,6 +5652,56 @@ class CpuSampler:
         return None
 
 
+class RingGauge(QWidget):
+    """环形仪表：百分比圆环 + 中央数值 + 底部标签。
+
+    借鉴开心电视助手首页仪表盘（CPU/RAM/TEMP/ROM 四环），
+    自绘不依赖字体符号，离屏渲染一致。
+    """
+
+    def __init__(self, label, color, parent=None):
+        super().__init__(parent)
+        self.label = label
+        self.color = color
+        self._v = 0.0
+        self._text = "—"
+        self.setMinimumSize(104, 116)
+
+    def set_value(self, v, text=None):
+        self._v = max(0.0, min(float(v), 100.0))
+        self._text = text if text is not None else f"{self._v:.0f}%"
+        self.update()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w, h = self.width(), self.height()
+        side = min(w, h - 26)
+        r = QRectF((w - side) / 2, 4, side, side)
+        ring = r.adjusted(8, 8, -8, -8)
+        pen = QPen(QColor("#E8EEF6"), 6, Qt.SolidLine, Qt.RoundCap)
+        p.setPen(pen)
+        p.drawArc(ring, 0, 360 * 16)
+        if self._v > 0:
+            pen.setColor(QColor(self.color))
+            p.setPen(pen)
+            # 从 12 点钟起顺时针填充（Qt 正角度为逆时针，负 span 即顺时针）
+            p.drawArc(ring, 90 * 16, int(-360 * 16 * self._v / 100))
+        p.setPen(QColor("#111827"))
+        f = p.font()
+        f.setBold(True)
+        f.setPixelSize(max(12, int(side * 0.20)))
+        p.setFont(f)
+        p.drawText(r, Qt.AlignCenter, self._text)
+        f2 = p.font()
+        f2.setBold(False)
+        f2.setPixelSize(12)
+        p.setFont(f2)
+        p.setPen(QColor("#64748B"))
+        p.drawText(QRectF(0, r.bottom() + 2, w, 22), Qt.AlignCenter, self.label)
+        p.end()
+
+
 class PerfPage(BasePage):
     def __init__(self, main):
         super().__init__(main)
@@ -5150,14 +5730,25 @@ class PerfPage(BasePage):
         bar.addStretch(1)
         root.addLayout(bar)
 
+        # 环形仪表行：CPU / 内存 / 电池 / 存储（对标开心电视助手首页四环）
+        rings = QHBoxLayout()
+        rings.setSpacing(8)
+        self.r_cpu = RingGauge("CPU 占用", "#2563EB")
+        self.r_mem = RingGauge("内存占用", "#16A34A")
+        self.r_batt = RingGauge("电池电量", "#D97706")
+        self.r_disk = RingGauge("存储占用", "#9333EA")
+        for rg in (self.r_cpu, self.r_mem, self.r_batt, self.r_disk):
+            rings.addWidget(rg)
+        rings.addStretch(1)
+        root.addLayout(rings)
+
         cards = QHBoxLayout()
-        self.m_cpu = MetricCard("CPU 占用", "%", "#2563EB")
-        self.m_mem = MetricCard("内存占用", "%", "#16A34A")
-        self.m_batt = MetricCard("电池电量", "%", "#D97706")
         self.m_net = MetricCard("下行速率", "KB/s", "#0EA5E9")
-        self.m_disk = MetricCard("存储占用", "%", "#9333EA")
-        for m in (self.m_cpu, self.m_mem, self.m_batt, self.m_net, self.m_disk):
+        self.m_netup = MetricCard("上行速率", "KB/s", "#F59E0B")
+        self.m_temp = MetricCard("设备温度", "°C", "#DC2626")
+        for m in (self.m_net, self.m_netup, self.m_temp):
             cards.addWidget(m)
+        cards.addStretch(1)
         root.addLayout(cards)
 
         # 存储明细条：总量 / 已用 / 可用
@@ -5185,9 +5776,11 @@ class PerfPage(BasePage):
         self.c_cpu = Sparkline("CPU 占用趋势", "#2563EB", "%")
         self.c_mem = Sparkline("内存占用趋势", "#16A34A", "%")
         self.c_disk = Sparkline("存储占用趋势", "#9333EA", "%")
+        self.c_temp = Sparkline("设备温度趋势", "#DC2626", "°C", ymax=50.0)
         charts.addWidget(self.c_cpu)
         charts.addWidget(self.c_mem)
         charts.addWidget(self.c_disk)
+        charts.addWidget(self.c_temp)
         root.addLayout(charts, 1)
 
         self.history = []
@@ -5228,20 +5821,25 @@ class PerfPage(BasePage):
             cpu = self.cpu_sampler.sample(adb)
             mem = self._parse_mem(adb)
             batt = self._parse_batt(adb)
+            temp = self._parse_temp(adb)
             net = self._parse_net(adb)
             total, used, avail, pct = DeviceProbe(adb).storage()
-            return cpu, mem, batt, net, (total, used, avail, pct)
+            return cpu, mem, batt, temp, net, (total, used, avail, pct)
 
         def done(res):
-            cpu, mem, batt, net, disk = res
+            cpu, mem, batt, temp, net, disk = res
+            rx, tx = net if isinstance(net, tuple) else (net, 0.0)
             if cpu is not None:
                 self.last_cpu = cpu
             total, used, avail, pct = disk
-            self.m_cpu.set_value(f"{self.last_cpu:.1f}", "总占用")
-            self.m_mem.set_value(f"{mem:.1f}", "已用比例")
-            self.m_batt.set_value(f"{batt:.0f}", "电量")
-            self.m_net.set_value(f"{net:.1f}", "KB/s")
-            self.m_disk.set_value(f"{pct:.1f}", "已用比例")
+            self.r_cpu.set_value(self.last_cpu)
+            self.r_mem.set_value(mem)
+            self.r_batt.set_value(batt, f"{batt:.0f}%")
+            self.r_disk.set_value(pct)
+            self.m_net.set_value(f"{rx:.1f}", "KB/s")
+            self.m_netup.set_value(f"{tx:.1f}", "KB/s")
+            self.m_temp.set_value(
+                f"{temp:.1f}" if temp is not None else "—", "°C")
             self.disk_total.setText(f"总量 {human_size(total)}")
             self.disk_used.setText(f"已用 {human_size(used)}")
             self.disk_free.setText(f"可用 {human_size(avail)}")
@@ -5249,8 +5847,11 @@ class PerfPage(BasePage):
             self.c_cpu.set_data(self.c_cpu.data + [self.last_cpu])
             self.c_mem.set_data(self.c_mem.data + [mem])
             self.c_disk.set_data(self.c_disk.data + [pct])
+            if temp is not None:
+                self.c_temp.set_data(self.c_temp.data + [temp])
             self.history.append(
-                (datetime.datetime.now(), self.last_cpu, mem, batt, net, pct))
+                (datetime.datetime.now(), self.last_cpu, mem, batt,
+                 rx, tx, pct, temp))
 
         self.worker(job, on_done=done, on_fail=lambda e: None)
 
@@ -5284,11 +5885,30 @@ class PerfPage(BasePage):
             pass
         return 0.0
 
-    def _parse_net(self,adb):
+    @staticmethod
+    def _parse_temp(adb):
+        """设备温度 °C（dumpsys battery 的 temperature 为 0.1°C 单位）。"""
+        try:
+            out = adb.shell("dumpsys battery")
+            for line in out.splitlines():
+                if "temperature:" in line:
+                    v = line.split(":")[1].strip()
+                    if v.replace(".", "").isdigit():
+                        return float(v) / 10.0
+        except Exception:
+            pass
+        return None
+
+    def _parse_net(self, adb):
+        """返回 (下行 KB/s, 上行 KB/s)。
+
+        /proc/net/dev 每行：接收 8 列在前（cols[0]=rx_bytes），
+        发送 8 列在后（cols[8]=tx_bytes）——原实现误把 tx 当下行。
+        """
         try:
             out = adb.shell("cat /proc/net/dev")
             now = time.time()
-            total = 0
+            rx_total = tx_total = 0
             for line in out.splitlines():
                 if ":" not in line:
                     continue
@@ -5297,15 +5917,18 @@ class PerfPage(BasePage):
                     continue
                 cols = data.split()
                 if len(cols) >= 9 and cols[8].isdigit():
-                    total += int(cols[8])
+                    rx_total += int(cols[0])
+                    tx_total += int(cols[8])
             if self._net_prev is not None:
-                ptime, ptotal = self._net_prev
+                ptime, prx, ptx = self._net_prev
                 dt = max(now - ptime, 0.001)
-                return max((total - ptotal) / dt / 1024, 0)
-            self._net_prev = (now, total)
+                rx = max((rx_total - prx) / dt / 1024, 0)
+                tx = max((tx_total - ptx) / dt / 1024, 0)
+                return rx, tx
+            self._net_prev = (now, rx_total, tx_total)
         except Exception:
             pass
-        return 0.0
+        return 0.0, 0.0
 
     def export_csv(self):
         if not self.history:
@@ -5318,11 +5941,12 @@ class PerfPage(BasePage):
         if not path:
             return
         with open(path, "w", encoding="utf-8-sig", newline="") as f:
-            f.write("时间,CPU%,内存%,电池%,下行KBps,存储占用%\n")
+            f.write("时间,CPU%,内存%,电池%,下行KBps,上行KBps,存储占用%,温度°C\n")
             for row in self.history:
-                ts, cpu, mem, batt, net, disk = row
+                ts, cpu, mem, batt, net, netup, disk, temp = row
+                t_str = f"{temp:.1f}" if temp is not None else ""
                 f.write(f"{ts:%Y-%m-%d %H:%M:%S},{cpu:.2f},{mem:.2f},"
-                        f"{batt:.0f},{net:.2f},{disk:.2f}\n")
+                        f"{batt:.0f},{net:.2f},{netup:.2f},{disk:.2f},{t_str}\n")
         self.main.banner.show_msg(f"CSV 已导出：{path}", "ok", 5000)
 
 
@@ -5553,11 +6177,12 @@ class ControlPage(BasePage):
         remote = Card("遥控器")
 
         def mk_button(text, kind, handler, danger=False, red_icon=False):
-            b = QPushButton(text)
+            b = QPushButton(" " + text)   # 文字前留空：图标相对文字左移，窄窗口不被挤裁
             b.setObjectName("DangerButton" if danger else "SoftButton")
             b.setMinimumHeight(28)
             b.setIcon(key_icon(kind, "#B91C1C" if (danger or red_icon) else "#2563EB"))
             b.setIconSize(QSize(16, 16))
+            b.setStyleSheet("QPushButton { padding:4px 6px; }")  # 收窄内边距，内容更宽松
             b.setCursor(Qt.PointingHandCursor)
             b.clicked.connect(handler)
             return b
@@ -8024,15 +8649,14 @@ def key_icon(kind: str, color: str = "#2563EB") -> QIcon:
         p.drawLine(QPointF(11.5, 4), QPointF(11.5, 14))
         p.drawLine(QPointF(14, 4), QPointF(14, 14))
     elif kind in ("rew", "ff"):
-        sign = -1 if kind == "rew" else 1
+        s = -1 if kind == "rew" else 1
         p.setBrush(QColor(color))
         p.setPen(Qt.NoPen)
-        for dx in (0, 5):
-            x = 9 + sign * dx
-            tri = ([QPointF(x, 4), QPointF(x + sign * 5, 9), QPointF(x, 14)]
-                   if sign > 0 else
-                   [QPointF(x, 4), QPointF(x - 5, 9), QPointF(x, 14)])
-            p.drawPolygon(QPolygonF(tri))
+        for x0 in ((5.5, 10.5) if s < 0 else (7.5, 12.5)):
+            # 三角尖端朝运动方向，全程保持在 18×18 设计区内
+            p.drawPolygon(QPolygonF([QPointF(x0, 4.5),
+                                     QPointF(x0 + s * 4.5, 9),
+                                     QPointF(x0, 13.5)]))
     elif kind == "volup" or kind == "voldown" or kind == "mute":
         p.setBrush(QColor(color))
         p.setPen(Qt.NoPen)
@@ -8049,8 +8673,9 @@ def key_icon(kind: str, color: str = "#2563EB") -> QIcon:
             p.drawArc(QRectF(9.5, 5.5, 6, 7), -60 * 16, 120 * 16)
             p.drawArc(QRectF(11, 7, 4, 4), -60 * 16, 120 * 16)
     elif kind == "power":
-        p.drawArc(QRectF(3.5, 3.5, 11, 11), 60 * 16, 240 * 16)
-        p.drawLine(QPointF(9, 3), QPointF(9, 8.5))
+        # 标准 ⏻：顶部缺口圆弧 + 中央竖线（缺口朝上，易辨认）
+        p.drawArc(QRectF(4, 4, 10, 10), 50 * 16, 260 * 16)
+        p.drawLine(QPointF(9, 2.5), QPointF(9, 8.5))
     elif kind == "settings":
         p.drawEllipse(QPointF(9, 9), 3, 3)
         for ang in range(0, 360, 60):
@@ -8075,8 +8700,9 @@ def key_icon(kind: str, color: str = "#2563EB") -> QIcon:
             p.drawLine(QPointF(9 + math.cos(rad) * 5, 9 + math.sin(rad) * 5),
                        QPointF(9 + math.cos(rad) * 7, 9 + math.sin(rad) * 7))
     elif kind == "sleep":
+        # 月牙：外弧 + 内收副弧，坐标全部收在 18×18 内（原 x 到 19 越界被裁）
         p.drawArc(QRectF(3, 3, 12, 12), 60 * 16, 240 * 16)
-        p.drawArc(QRectF(7, 1, 12, 12), 120 * 16, 200 * 16)
+        p.drawArc(QRectF(6, 2, 11, 11), 120 * 16, 200 * 16)
     p.end()
     return QIcon(pm)
 
@@ -8166,6 +8792,20 @@ class MainWindow(QMainWindow):
         ("设置", "09"),
         ("关于", "10"),
     ]
+
+    # 全局搜索：各功能页的别名/关键词（小写匹配）
+    SEARCH_KEYWORDS = {
+        "设备信息": "info 属性 型号 品牌 android 版本 参数",
+        "屏幕截取": "截图 截屏 screenshot capture 保存",
+        "屏幕录制": "录屏 录制 record video 视频",
+        "应用管理": "应用 apk 安装 卸载 app 包名 启动 停止",
+        "远程控制": "遥控 控制 control 鼠标 键盘 按键 文件传输 推送 拉取",
+        "诊断采集": "诊断 日志 logcat log 快照 排障 采集",
+        "性能监控": "性能 cpu 内存 温度 网络 上下行 监控 monitor",
+        "局域网扫描": "扫描 scan ip 网络 无线 连接 discover",
+        "设置": "设置 配置 config 保存目录 保存路径",
+        "关于": "关于 版本 更新 update 检查更新",
+    }
 
     def __init__(self):
         super().__init__()
@@ -8298,11 +8938,9 @@ class MainWindow(QMainWindow):
         dev_lbl = QLabel("ADB 设备")
         dev_lbl.setObjectName("FieldLabel")
         lay.addWidget(dev_lbl)
-        self.device_combo = QComboBox()
-        self.device_combo.setMinimumWidth(230)
-        self.device_combo.setObjectName("FieldInput")
-        self.device_combo.activated.connect(self._pick_device)
-        lay.addWidget(self.device_combo)
+        self.device_card = DeviceCardButton()
+        self.device_card.clicked.connect(self.open_device_picker)
+        lay.addWidget(self.device_card)
         return bar
 
     def goto_scan(self):
@@ -8324,8 +8962,17 @@ class MainWindow(QMainWindow):
         side.setObjectName("Sidebar")
         side.setFixedWidth(208)
         sl = QVBoxLayout(side)
-        sl.setContentsMargins(0, 12, 0, 12)
-        sl.setSpacing(2)
+        sl.setContentsMargins(12, 12, 12, 12)
+        sl.setSpacing(8)
+        # ---- 全局搜索：功能导航 + 已加载应用，回车直达 ----
+        self.search_box = QLineEdit()
+        self.search_box.setPlaceholderText("搜索功能 / 应用")
+        self.search_box.setClearButtonEnabled(True)
+        self.search_box.textEdited.connect(self._search_changed)
+        self.search_box.returnPressed.connect(self._search_activate_first)
+        sl.addWidget(self.search_box)
+        self._search_popup = GlobalSearchPopup()
+        self._search_popup.result_picked.connect(self._search_activated)
         self.nav = QListWidget()
         self.nav.setObjectName("NavList")
         self.nav.setIconSize(QSize(18, 18))
@@ -8544,21 +9191,32 @@ class MainWindow(QMainWindow):
             return self.adb.devices()
 
         def done(devs):
-            self.device_combo.clear()
-            for serial, state in devs:
-                self.device_combo.addItem(f"{serial}  [{state}]", serial)
-            if not devs:
-                self.device_combo.addItem("（未发现设备）", "")
+            self._devices = devs
+            cur = self.serial if self.connected else ""
+            state = ""
+            for s, st in devs:
+                if s == cur:
+                    state = st
+                    break
+            if cur:
+                self.device_card.set_device(cur, state)
+            else:
+                online = sum(1 for _, st in devs if st == "device")
+                self.device_card.set_device(count=online)
 
         w = Worker(job)
         _keep(self, w)
         w.signals.done.connect(done)
         QThreadPool.globalInstance().start(w)
 
-    def _pick_device(self, index):
-        serial = self.device_combo.itemData(index)
-        if not serial:
-            return
+    def open_device_picker(self):
+        """卡片式设备列表弹窗，选定后走统一激活流程。"""
+        dlg = DeviceListDialog(self.adb, self.serial if self.connected else "", self)
+        if dlg.exec() == QDialog.Accepted and dlg.chosen:
+            self._activate_serial(dlg.chosen)
+
+    def _activate_serial(self, serial):
+        """选中一台设备后的统一处理（回填 IP、标记连接、拉 MAC）。"""
         if ":" in serial:
             host, _, port = serial.partition(":")
             self.ip_input.set_value(host)
@@ -8576,6 +9234,75 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(2000, self.run_autostart)
         self._mac = ""
         QTimer.singleShot(600, self._fetch_mac)
+        for s, st in getattr(self, "_devices", []):
+            if s == serial:
+                self.device_card.set_device(serial, st)
+                break
+        else:
+            self.device_card.set_device(serial, "device")
+
+    # ---------- 全局搜索 ----------
+    def _search_results(self, text):
+        """匹配功能导航与已加载的应用列表，返回 (kind, 展示文本, payload) 列表。"""
+        q = (text or "").strip().lower()
+        if not q:
+            return []
+        out = []
+        for i, (name, _) in enumerate(self.NAV):
+            hay = name.lower() + " " + self.SEARCH_KEYWORDS.get(name, "")
+            if q in hay:
+                out.append(("nav", name, i))
+        table = getattr(self.page("应用管理"), "pkg_table", None)
+        if table is not None:
+            found = 0
+            for r in range(table.rowCount()):
+                it0, it1 = table.item(r, 0), table.item(r, 1)
+                pkg = it0.text() if it0 else ""
+                name_t = it1.text() if it1 else ""
+                if q in pkg.lower() or q in name_t.lower():
+                    out.append(("app", f"{name_t or pkg}（{pkg}）", r))
+                    found += 1
+                    if found >= 8:
+                        break
+        return out
+
+    def _search_changed(self, text):
+        res = self._search_results(text)
+        if not res:
+            self._search_popup.hide()
+            return
+        self._search_popup.clear()
+        for kind, label, payload in res:
+            it = QListWidgetItem(f"功能 · {label}" if kind == "nav" else f"应用 · {label}")
+            it.setData(Qt.UserRole, (kind, payload))
+            self._search_popup.addItem(it)
+        self._search_popup.setCurrentRow(0)
+        pos = self.search_box.mapToGlobal(QPoint(0, self.search_box.height() + 4))
+        self._search_popup.popup_at(pos, self.search_box.width(), len(res))
+
+    def _search_activate_first(self):
+        if self._search_popup.isVisible() and self._search_popup.count():
+            self._search_activated(self._search_popup.item(0))
+        else:
+            self._search_popup.hide()
+
+    def _search_activated(self, item):
+        kind, payload = item.data(Qt.UserRole)
+        self._search_popup.hide()
+        self.search_box.clear()
+        self.search_box.clearFocus()
+        if kind == "nav":
+            self.nav.setCurrentRow(payload)
+            return
+        for i, (name, _) in enumerate(self.NAV):
+            if name == "应用管理":
+                self.nav.setCurrentRow(i)
+                break
+        table = self.page("应用管理").pkg_table
+        table.selectRow(payload)
+        it = table.item(payload, 0)
+        if it is not None:
+            table.scrollToItem(it, QAbstractItemView.PositionAtTop)
 
     def pair_device(self):
         """Android 11+ 无线调试配对。"""
@@ -8856,11 +9583,26 @@ QListWidget#NavList::item:selected {
     background:#EFF6FF; color:#1D4ED8; font-weight:600; border-left:3px solid #2563EB;
 }
 
+/* 侧栏全局搜索 */
+QLineEdit#SearchPopup, QListWidget#SearchPopup {
+    background:#FFFFFF; border:1px solid #DCE3EC; border-radius:8px;
+    selection-background-color:#EFF6FF; selection-color:#1D4ED8; padding:4px;
+    font-size:13px;
+}
+
+/* 连接条设备卡片按钮 */
+QPushButton#DeviceCard {
+    background:#F8FAFC; border:1px solid #DCE3EC; border-radius:10px;
+    padding:6px 14px; text-align:left; font-weight:600; color:#0F172A;
+}
+QPushButton#DeviceCard:hover { background:#EFF6FF; border-color:#2563EB; }
+QPushButton#DeviceCard:pressed { background:#DBEAFE; }
+
 QFrame#Card { background:#FFFFFF; border:1px solid #E6EBF2; border-radius:12px; }
 QLabel#CardTitle { font-size:14px; font-weight:700; color:#0F172A; }
 QLabel#FieldLabel { color:#64748B; font-size:12px; }
 QLabel#Hint { color:#94A3B8; font-size:12px; }
-QLabel#InfoValue { font-size:13px; color:#0F172A; font-weight:500; }
+QLabel#InfoValue { font-size:13px; color:#0F172A; font-weight:700; }
 QLabel#DialogTitle { font-size:20px; font-weight:700; color:#0F172A; }
 
 QLineEdit, QSpinBox, QComboBox, QTimeEdit {
@@ -9216,6 +9958,76 @@ def main():
 
     if "--merge-test" in sys.argv:
         return cli_merge_test(sys.argv)
+
+    if "--scrcpy-test" in sys.argv:
+        # scrcpy 自测：M1 落盘 .h264 检查 NAL 结构；加 mp4 参数则走 M2 封装并做质量分析
+        import threading
+        from scrcpy_record import ScrcpyRecorder, inspect_h264
+        idx = sys.argv.index("--scrcpy-test")
+        serial = sys.argv[idx + 1] if len(sys.argv) > idx + 1 else ""
+        secs = float(sys.argv[idx + 2]) if len(sys.argv) > idx + 2 else 5
+        rest = sys.argv[idx + 3:]
+        mode = "mp4" if "mp4" in rest else "raw"
+        want_audio = "audio" in rest
+        adb = AdbClient(AdbClient.locate())
+        adb.serial = serial
+        name = "scrcpy_m2.mp4" if mode == "mp4" else "scrcpy_m1.h264"
+        out = app_dir() / "temp" / name
+        out.parent.mkdir(parents=True, exist_ok=True)
+        rec = ScrcpyRecorder(adb, serial, asset_path("scrcpy-server.jar"))
+        try:
+            # 息屏/梦镜时编码器几乎不出帧，先唤醒（v1.3 同款处理）
+            try:
+                adb.wake_screen(serial)
+            except Exception:
+                pass
+            time.sleep(0.8)
+            rec.start(out, mode=mode, audio=want_audio)
+            print(f"[i] 已连接（{mode} 模式{'，请求音频' if want_audio else ''}），"
+                  f"开始收流 {secs} 秒…")
+            # 录制期间注入滑动，产生动态画面（否则静屏时编码器几乎不出帧，验收指标失真）
+            def _motion():
+                for _ in range(max(0, int(secs) - 1)):
+                    try:
+                        adb.shell("input swipe 600 1400 300 900 300", timeout=15)
+                    except Exception:
+                        pass
+                    time.sleep(1.0)
+            th = threading.Thread(target=_motion, daemon=True)
+            th.start()
+            n = rec.pump(secs)
+            th.join(timeout=2)
+            audio_info = ""
+            if want_audio and mode == "mp4":
+                audio_info = (f"，音频帧 {rec.audio_frame_count}"
+                              if rec.audio_active
+                              else f"，音频不可用（{rec.audio_note}）")
+            print(f"[i] 收到 {n} 字节，{rec.frame_count} 帧"
+                  + (f"，分辨率 {rec.width}x{rec.height}" if mode == "mp4" else "")
+                  + audio_info)
+        except Exception as exc:
+            print(f"[X] 失败：{exc}")
+            rec.stop()
+            return 1
+        rec.stop()
+        if mode == "mp4":
+            print(f"[i] 文件：{out}（{out.stat().st_size if out.exists() else 0} 字节）")
+            info = analyze_mp4_video(out)
+            if not info:
+                print("[X] M2 未通过：MP4 结构无法解析")
+                return 1
+            print(f"[i] 时长 {info['seconds']:.2f}s，帧数 {info['frames']}，"
+                  f"平均 fps {info['fps']:.1f}，最长间隔 {info['max_gap']:.2f}s")
+            ok = info["frames"] >= 10 and info["seconds"] > secs * 0.5
+            print("[OK] M2 通过：MP4 可解析" if ok
+                  else "[X] M2 未通过：帧数或时长异常")
+            return 0 if ok else 1
+        info = inspect_h264(out)
+        print(f"[i] 文件：{out}（{info.get('size', 0)} 字节）")
+        print(f"[i] NAL 统计：{info.get('detail') or info.get('error')}")
+        print("[OK] M1 通过：H.264 码流可解析" if info.get("ok")
+              else "[X] M1 未通过：缺少 SPS/PPS/IDR，码流可能不是 raw H.264")
+        return 0 if info.get("ok") else 1
 
     if "--selftest-net" in sys.argv:
         # 打包后验证 HTTPS 是否可用（ssl/OpenSSL 是否被正确收集）

@@ -1,0 +1,442 @@
+# -*- coding: utf-8 -*-
+"""scrcpy 内嵌录制（M1 裸流 / M2 MP4 封装 / M3 可选音频）。
+
+设计要点
+--------
+- 只内嵌 `scrcpy-server.jar`（scrcpy 2.4，约 69KB），不引入 SDL/FFmpeg，保持单文件。
+- 三种路径：
+  - `mode="raw"`（M1）：`raw_stream=true`，server 去掉全部协议头，socket 直出
+    H.264 Annex-B 裸流，直接落盘（探活字节后即码流）。
+  - `mode="mp4", audio=False`（M2）：完整协议——1 字节探活 → 64B 设备名 → 12B
+    codec meta（codec id + 宽高）→ 每帧 12B 帧头；帧头 u64 高两位是标志位
+    （bit63=config 包即 SPS/PPS，bit62=关键帧），低 56 位为微秒 PTS。
+  - `mode="mp4", audio=True`（M3）：再开一条 audio socket（无探活字节）。
+    **必须两条 socket 都连完，server 才开始发任何数据**（DesktopConnection.open
+    顺序 accept：视频→音频，只对第一条发探活字节）。音频侧先读 4 字节：
+    `00000000`=音频不可用（继续录视频）、`00000001`=致命错误、其余=codec id
+    （AAC 实测 0x61616380）。随后与视频相同的 12B 帧头协议，
+    config 包 = AudioSpecificConfig。
+- scid 必须 16 进制下发（服务端 Integer.parseInt(v,16)）；过早连接会立即 EOF，
+  必须循环重试直到读到探活字节（见 `_connect_ready`）。
+- 音频兼容性：需 Android 11+；部分 MIUI 机型 shell uid 音频捕获返回静态垃圾
+  数据（帧解析必然失配），运行时检测到即丢弃音频、视频继续，不视为失败。
+
+用法（命令行自测，见 adbtool.py --scrcpy-test）
+------------------
+    python src/adbtool.py --scrcpy-test <serial> [秒数]              # M1：落盘 .h264
+    python src/adbtool.py --scrcpy-test <serial> [秒数] mp4          # M2：封装 .mp4
+    python src/adbtool.py --scrcpy-test <serial> [秒数] mp4 audio    # M3：带音频
+"""
+
+import os
+import selectors
+import socket
+import struct
+import subprocess
+import time
+import random
+from pathlib import Path
+
+from mp4mux import H264Mp4Muxer
+
+REMOTE_JAR = "/data/local/tmp/scrcpy-server.jar"
+# scrcpy 帧头 PTS 字段（u64）高两位是标志位：bit63=config 包，bit62=关键帧；
+# 低 56 位才是真实 PTS（微秒）。实测 Android 14 / Amlogic 均如此。
+_FLAG_CONFIG = 1 << 63
+_FLAG_KEY = 1 << 62
+_PTS_MASK = ~(_FLAG_CONFIG | _FLAG_KEY)
+_AUDIO_DISABLED = b"\x00\x00\x00\x00"
+_AUDIO_FATAL = b"\x00\x00\x00\x01"
+_MAX_VIDEO_PKT = 20 * 1024 * 1024
+_MAX_AUDIO_PKT = 100 * 1024
+
+
+class ScrcpyError(RuntimeError):
+    pass
+
+
+class ScrcpyRecorder:
+    """通过 scrcpy server 录制设备画面为 H.264 裸流或 MP4（可选音频）。"""
+
+    def __init__(self, adb, serial: str, jar_path: Path):
+        self.adb = adb
+        self.serial = serial
+        self.jar_path = Path(jar_path)
+        self.server_proc = None
+        self.sock = None          # 视频 socket
+        self.audio_sock = None    # 音频 socket（M3）
+        self.port = 0
+        self.scid = random.randint(1, 0x7FFFFFFF)
+        self.mode = "raw"
+        self.audio = False
+        self.audio_active = False   # 音频流是否可用（运行时判定）
+        self.audio_note = ""        # 音频不可用的原因（UI 提示用）
+        self.device_name = ""
+        self.width = 0
+        self.height = 0
+        self._mux = None
+        self._out_path = None
+        self._file = None
+        self._bytes = 0
+        self._frames = 0
+        self._audio_frames = 0
+        self._skipped = 0
+        self.stream_error = None  # 收流中途异常（尽力封装已完成部分）
+
+    # ---------- 准备 ----------
+    def push_server(self):
+        if not self.jar_path.exists():
+            raise ScrcpyError(f"缺少 server jar：{self.jar_path}")
+        rc, out, err = self.adb.push(str(self.jar_path), REMOTE_JAR, timeout=120)
+        if rc != 0:
+            raise ScrcpyError(f"推送 scrcpy-server 失败：{(err or out).strip()[:200]}")
+
+    def _free_port(self) -> int:
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        return port
+
+    # ---------- 启动 ----------
+    def start(self, out_path: Path, mode="raw", audio=False,
+              max_size=1280, bit_rate=8000000, max_fps=30):
+        if mode not in ("raw", "mp4"):
+            raise ScrcpyError(f"未知模式：{mode}")
+        if audio and mode != "mp4":
+            raise ScrcpyError("音频仅在 mp4 模式下可用")
+        self.mode = mode
+        self.audio = audio
+        self.audio_active = False
+        self.audio_note = ""
+        self._out_path = Path(out_path)
+        self._mux = None
+        self.push_server()
+        self.port = self._free_port()
+        rc, out, err = self.adb.run(
+            self.adb._s(["forward", f"tcp:{self.port}", f"localabstract:scrcpy_{self.scid:08x}"]),
+            timeout=20)
+        if rc != 0:
+            raise ScrcpyError(f"端口转发失败：{(err or out).strip()[:200]}")
+
+        args = [
+            f"CLASSPATH={REMOTE_JAR}", "app_process", "/",
+            "com.genymobile.scrcpy.Server", "2.4",
+            # scid 服务端按 16 进制解析（Integer.parseInt(v,16)），必须传 hex 字符串，
+            # 且 socket 名由解析后的 int 以 %08x 生成——传 hex 串两边天然一致。
+            f"scid={self.scid:08x}",
+            "log_level=info",
+            f"audio={str(audio).lower()}",
+            "audio_codec=aac",
+            "video=true",
+            "control=false",
+            "tunnel_forward=true",
+            "send_dummy_byte=true",
+            f"max_size={max_size}",
+            f"video_bit_rate={bit_rate}",
+            f"max_fps={max_fps}",
+        ]
+        if mode == "raw":
+            # M1：关闭全部协议头，码流直出
+            args.append("raw_stream=true")
+        cmd = [self.adb.adb_path] + self.adb._s(["shell"] + args)
+        self.server_proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            startupinfo=self.adb._startupinfo())
+
+        self.sock, _dummy = self._connect_ready(8, expect_dummy=True)
+        self._bytes = 0
+        self._frames = 0
+        self._audio_frames = 0
+        self._skipped = 1
+        if mode == "raw":
+            self._file = open(self._out_path, "wb")
+        else:
+            self._handshake_meta(audio)
+        return self._out_path
+
+    def _connect_ready(self, deadline_s: float, expect_dummy=True):
+        """循环连接直到可读。返回 (socket, 已消费的首字节)。
+
+        视频 socket 读 1 字节探活作为就绪标志（该字节不属于码流，返回给调用方备案）；
+        音频 socket 无探活字节，但 disable code 可能很快到达——同样不能丢，
+        以 EOF 则重试、超时即已连上 判定。"""
+        end = time.time() + deadline_s
+        while time.time() < end:
+            try:
+                sock = socket.create_connection(("127.0.0.1", self.port), timeout=1.5)
+            except OSError:
+                time.sleep(0.15)
+                continue
+            try:
+                sock.settimeout(1.5)
+                first = sock.recv(1)
+            except socket.timeout:
+                # 视频：server 已 accept 但探活未到；音频：无探活字节，超时即正常
+                return sock, b""
+            if first:
+                return sock, first
+            sock.close()  # EOF：设备端 socket 未就绪，重试
+            time.sleep(0.15)
+        raise ScrcpyError("连接 scrcpy server 超时（设备端 socket 未就绪，检查 scid 与 jar 版本）")
+
+    def _handshake_meta(self, audio: bool):
+        """mp4 模式握手。注意顺序：audio=true 时必须先把音频 socket 也连上，
+        server 在 DesktopConnection.open 里顺序 accept，两条连完才开始发任何数据。"""
+        if audio:
+            self.audio_sock, extra = self._connect_ready(8, expect_dummy=False)
+        name = self._recv_exact(self.sock, 64, stall=5)
+        if name is None:
+            raise ScrcpyError("连接被关闭（未收到设备名）")
+        self.device_name = name.rstrip(b"\x00").decode("utf-8", "replace")
+        meta = self._recv_exact(self.sock, 12, stall=5)
+        if meta is None:
+            raise ScrcpyError("连接被关闭（未收到 codec meta）")
+        codec = meta[:4].decode("latin-1")
+        if codec != "h264":
+            raise ScrcpyError(f"非 H.264 码流：{codec}")
+        self.width, self.height = struct.unpack(">II", meta[4:12])
+        self._mux = H264Mp4Muxer(self.width, self.height)
+
+        if self.audio_sock is not None:
+            head = extra + (self._recv_exact(self.audio_sock, 4 - len(extra), stall=8) or b"")
+            if len(head) < 4:
+                self._drop_audio(f"音频握手不完整（仅 {len(head)} 字节）")
+            elif head == _AUDIO_DISABLED:
+                self._drop_audio("设备报告音频不可用（Android 11- 或捕获失败）")
+            elif head == _AUDIO_FATAL:
+                raise ScrcpyError("scrcpy 音频致命错误（设备拒绝启动）")
+            else:
+                self.audio_active = True
+
+    def _drop_audio(self, note: str):
+        """音频不可用：关闭音频 socket，视频继续。"""
+        self.audio_active = False
+        self.audio_note = note
+        try:
+            if self.audio_sock:
+                self.audio_sock.close()
+        except Exception:
+            pass
+        self.audio_sock = None
+
+    def _recv_exact(self, sock, n: int, stall=5.0):
+        """精确读 n 字节；EOF 返回 None；空闲超过 stall 秒抛 ScrcpyError。"""
+        buf = bytearray()
+        deadline = time.time() + stall
+        while len(buf) < n:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                raise ScrcpyError(f"等待数据超时（已收 {len(buf)}/{n} 字节）")
+            sock.settimeout(min(0.5, remaining))
+            try:
+                chunk = sock.recv(n - len(buf))
+            except socket.timeout:
+                continue
+            except OSError:
+                return None
+            if not chunk:
+                return None
+            buf += chunk
+        return bytes(buf)
+
+    # ---------- 收流 ----------
+    def pump(self, seconds: float):
+        """持续接收，返回累计写入字节数。"""
+        if self.mode == "mp4":
+            return self._pump_mp4(seconds)
+        end = time.time() + seconds
+        while time.time() < end:
+            try:
+                chunk = self.sock.recv(65536)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if not chunk:
+                break
+            self._file.write(chunk)
+            self._bytes += len(chunk)
+        try:
+            self._file.flush()
+        except Exception:
+            pass
+        return self._bytes
+
+    def _pump_mp4(self, seconds: float):
+        """双 socket（视频 + 可选音频）收流。用 selector 轮询，谁有数据读谁；
+        音频流解析失配时自动丢弃音频、视频继续（部分 MIUI 音频捕获异常）。"""
+        end = time.time() + seconds
+        streams = {"v": {"sock": self.sock, "buf": bytearray(), "want": 12, "kind": "header"}}
+        if self.audio_active:
+            streams["a"] = {"sock": self.audio_sock, "buf": bytearray(),
+                            "want": 12, "kind": "header"}
+        sel = selectors.DefaultSelector()
+        for key, st in streams.items():
+            sel.register(st["sock"], selectors.EVENT_READ, key)
+        try:
+            while time.time() < end:
+                try:
+                    for sk, _ev in sel.select(timeout=0.3):
+                        key = sk.data
+                        st = streams.get(key)
+                        if st is None:
+                            continue  # 已被丢弃/注销的流
+                        try:
+                            chunk = st["sock"].recv(65536)
+                        except (OSError, socket.timeout):
+                            continue
+                        if not chunk:
+                            if key == "a":
+                                self._drop_audio("音频流提前结束")
+                                try:
+                                    sel.unregister(sk.fileobj)
+                                except Exception:
+                                    pass
+                                streams.pop("a", None)
+                                continue
+                            return self._bytes  # 视频结束
+                        st["buf"] += chunk
+                        self._feed_stream(key, st, streams, sel)
+                        if key == "a" and not self.audio_active:
+                            continue  # 音频已被丢弃，等下一轮
+                except ScrcpyError as exc:
+                    # 视频流中途失配：停止收流，保留已完成部分（stop 时尽力封装）
+                    self.stream_error = str(exc)
+                    return self._bytes
+        finally:
+            try:
+                sel.close()
+            except Exception:
+                pass
+            self.sock.settimeout(0.5)
+        return self._bytes
+
+    def _feed_stream(self, key, st, streams, sel):
+        """从缓冲里尽量解析完整帧。视频：config→参数集 / 数据→帧；
+        音频：config→AudioSpecificConfig / 数据→AAC 帧。"""
+        while True:
+            if st["kind"] == "header":
+                if len(st["buf"]) < 12:
+                    return
+                pts_raw = int.from_bytes(st["buf"][:8], "big")
+                size = int.from_bytes(st["buf"][8:12], "big")
+                limit = _MAX_AUDIO_PKT if key == "a" else _MAX_VIDEO_PKT
+                if size <= 0 or size > limit:
+                    if key == "a":
+                        self._drop_audio(f"音频帧头异常（size={size}），已丢弃音频")
+                        try:
+                            sel.unregister(streams["a"]["sock"])
+                        except Exception:
+                            pass
+                        streams.pop("a", None)
+                    else:
+                        raise ScrcpyError(f"视频帧头异常（size={size}）")
+                    return
+                st["buf"] = st["buf"][12:]
+                st["kind"] = "payload"
+                st["want"] = size
+                st["pts"] = pts_raw
+            else:  # payload
+                if len(st["buf"]) < st["want"]:
+                    return
+                payload = bytes(st["buf"][:st["want"]])
+                st["buf"] = st["buf"][st["want"]:]
+                st["kind"] = "header"
+                st["want"] = 12
+                pts_raw = st.get("pts", 0)
+                self._bytes += len(payload)
+                if key == "v":
+                    self._frames += 1
+                    if pts_raw & _FLAG_CONFIG:
+                        self._mux.set_config(payload)
+                    else:
+                        self._mux.add_frame(pts_raw & _PTS_MASK, payload,
+                                            key=bool(pts_raw & _FLAG_KEY))
+                else:
+                    self._audio_frames += 1
+                    if pts_raw & _FLAG_CONFIG:
+                        self._mux.set_audio_config(payload)
+                    else:
+                        self._mux.add_audio_frame(pts_raw & _PTS_MASK, payload)
+
+    # ---------- 停止 ----------
+    def stop(self):
+        for fn in (lambda: self.sock and self.sock.close(),
+                   lambda: self.audio_sock and self.audio_sock.close(),
+                   lambda: self._file and self._file.close()):
+            try:
+                fn()
+            except Exception:
+                pass
+        self.sock = None
+        self.audio_sock = None
+        self._file = None
+        mux_err = None
+        if self._mux is not None:
+            # 仅在已收到视频 config（可成片）时封装；握手早期失败直接放弃，避免掩盖原始错误
+            if getattr(self._mux, "sps", None) and getattr(self._mux, "pps", None):
+                try:
+                    self._mux.finalize(self._out_path)
+                except Exception as exc:
+                    mux_err = exc
+            self._mux = None
+        try:
+            self.adb.shell("pkill -f com.genymobile.scrcpy.Server", timeout=10)
+        except Exception:
+            pass
+        try:
+            if self.server_proc:
+                self.server_proc.terminate()
+                self.server_proc.wait(timeout=3)
+        except Exception:
+            pass
+        self.server_proc = None
+        try:
+            self.adb.run(self.adb._s(["forward", "--remove", f"tcp:{self.port}"]), timeout=10)
+        except Exception:
+            pass
+        if mux_err is not None:
+            raise mux_err
+
+    # ---------- 结果分析 ----------
+    @property
+    def written(self):
+        return self._bytes
+
+    @property
+    def frame_count(self):
+        return self._frames
+
+    @property
+    def audio_frame_count(self):
+        return self._audio_frames
+
+
+def inspect_h264(path):
+    """统计 NAL 类型，判断是不是可用的 H.264 裸流（M1 验收）。
+
+    兼容 3/4 字节起始码：MediaCodec 的 csd-0 常以 00 00 01 开头。
+    """
+    try:
+        data = Path(path).read_bytes()
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)}
+    types = {}
+    n = 0
+    i = 0
+    while True:
+        j = data.find(b"\x00\x00\x01", i)
+        if j < 0:
+            break
+        if j + 3 >= len(data):
+            break
+        # 00 00 00 01 归并为一次匹配（跳过前导多余的 0）
+        t = data[j + 3] & 0x1F
+        types[t] = types.get(t, 0) + 1
+        n += 1
+        i = j + 3
+    names = {1: "P 帧", 5: "IDR 关键帧", 7: "SPS", 8: "PPS", 6: "SEI", 9: "AUD"}
+    detail = "，".join(f"{names.get(k, f'NAL{k}')}×{v}" for k, v in sorted(types.items()))
+    return {"ok": n > 0 and 7 in types and 5 in types, "size": len(data),
+            "nals": n, "types": types, "detail": detail}
