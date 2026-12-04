@@ -33,7 +33,8 @@
 
 | 方式 | 说明 |
 |---|---|
-| [Releases v1.14.1](https://github.com/st800820/adb-screen-tool/releases/tag/v1.14.1) | `ADB_Screen_Tool.exe`（约 28 MB），**推荐**：**修复老配置录屏引擎未迁移（卡顿修复生效）+ 音频支持按 Android 版本明示（<11 系统限制并提示）+ 电源图标修复** |
+| [Releases v1.14.2](https://github.com/st800820/adb-screen-tool/releases/tag/v1.14.2) | `ADB_Screen_Tool.exe`（约 55 MB），**推荐**：**修复录像无法打开（封装双 bug：mvhd/stsc）+ 内置 ffmpeg 录制后 faststart 优化（moov 前置，秒开）** |
+| [Releases v1.14.1](https://github.com/st800820/adb-screen-tool/releases/tag/v1.14.1) | `ADB_Screen_Tool.exe`（约 28 MB），**修复老配置录屏引擎未迁移（卡顿修复生效）+ 音频支持按 Android 版本明示（<11 系统限制并提示）+ 电源图标修复** |
 | [Releases v1.14.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.14.0) | `ADB_Screen_Tool.exe`（约 28 MB），**触控镜像（鼠标直控）+ 深色模式 + 多设备并行监控 + 广告清理 + 性能悬浮窗 + eMMC 健康/固件备份（需 root）+ 录屏平滑补帧** |
 | [Releases v1.13.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.13.0) | `ADB_Screen_Tool.exe`（约 28 MB），**scrcpy 内嵌录制（音频 Android 11+）+ 全局搜索框 + 设备列表卡片化 + 性能四环仪表与温度趋势** |
 | [Releases v1.12.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.12.0) | `ADB_Screen_Tool.exe`（约 28 MB），**推荐**：**遥控器图标与配色调整 + 预设/宏等宽同屏** |

@@ -66,7 +66,7 @@ except Exception:  # pragma: no cover
 
 
 APP_NAME = "ADB Screen Tool"
-APP_VERSION = "1.14.1"
+APP_VERSION = "1.14.2"
 APP_AUTHOR = "涛声依旧"
 APP_EMAIL = "st800820@gmail.com"
 APP_REPO = "https://github.com/st800820/adb-screen-tool"
@@ -174,6 +174,7 @@ class Config:
         "rec_engine": "scrcpy",    # scrcpy 实测弱设备帧率远高于 screenrecord
         "rec_audio": False,        # scrcpy 引擎是否录制内部音频
         "rec_smooth": True,        # scrcpy 停止时空洞填充+恒定帧率重采样
+        "rec_remux": True,         # 录制完成后 ffmpeg faststart 重封装（流复制，秒级）
         "rc_touch_swipe": False,   # 遥控器上下键是否联动触屏滑动
         # 版本检查
         "auto_check_update": True,
@@ -452,6 +453,38 @@ class AdbClient:
     def bundled_dir() -> Path:
         """内置 adb 的物化目录（%LOCALAPPDATA%\\ADBScreenTool\\platform-tools）。"""
         return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ADBScreenTool" / "platform-tools"
+
+    @staticmethod
+    def ffmpeg_dir() -> Path:
+        """内置 ffmpeg 的物化目录（%LOCALAPPDATA%\\ADBScreenTool\\ffmpeg）。"""
+        return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ADBScreenTool" / "ffmpeg"
+
+    @staticmethod
+    def ffmpeg_path() -> str:
+        """定位 ffmpeg.exe：同级 assets > 内置(物化到持久目录) > PATH。
+
+        用途：录制完成后 faststart 重封装（-c copy，流复制秒级完成），
+        保证 moov 前置、任何播放器/网盘预览都能秒开。
+        """
+        base = app_dir()
+        for cand in (base / "assets" / "ffmpeg.exe", base / "ffmpeg.exe"):
+            if cand.exists():
+                return str(cand)
+        if getattr(sys, "frozen", False):
+            meipass = getattr(sys, "_MEIPASS", None)
+            if meipass and (Path(meipass) / "assets" / "ffmpeg.exe").exists():
+                dst_root = AdbClient.ffmpeg_dir()
+                try:
+                    dst_root.mkdir(parents=True, exist_ok=True)
+                    dst = dst_root / "ffmpeg.exe"
+                    src = Path(meipass) / "assets" / "ffmpeg.exe"
+                    if not dst.exists() or dst.stat().st_size != src.stat().st_size:
+                        shutil.copy2(src, dst)
+                    return str(dst)
+                except Exception:
+                    return str(Path(meipass) / "assets" / "ffmpeg.exe")
+        found = shutil.which("ffmpeg")
+        return found or ""
 
     @staticmethod
     def _materialize_bundled() -> str:
@@ -2981,6 +3014,45 @@ class RecordPage(BasePage):
         else:
             QMessageBox.information(self, "文件不存在", "该文件已被移动或删除。")
 
+    def cfg_remux_enabled(self):
+        return bool(self.main.cfg["rec_remux"]) and self._engine == "scrcpy"
+
+    def _faststart_remux(self, path: Path):
+        """录制完成后用内置 ffmpeg 重封装（-c copy 流复制，秒级）。
+
+        作用：moov 移到文件头（faststart），任何播放器/网盘预览即点即开；
+        同时由 ffmpeg 严格校验容器，万一封装有瑕疵自动重写兜底。
+        失败时保留原文件不动（原文件本身已可播放）。
+        """
+        ffmpeg = AdbClient.ffmpeg_path()
+        if not ffmpeg or not path.exists() or path.stat().st_size < 1024:
+            return
+        tmp = path.with_suffix(".fs.mp4")
+
+        def job():
+            import subprocess as sp
+            r = sp.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                        "-i", str(path), "-c", "copy",
+                        "-movflags", "+faststart", str(tmp)],
+                       capture_output=True, timeout=600)
+            return r.returncode
+
+        def done(rc):
+            if rc == 0 and tmp.exists() and tmp.stat().st_size > 1024:
+                try:
+                    os.replace(tmp, path)
+                    self.main.banner.show_msg(
+                        f"已优化录制文件（faststart）：{path.name}", "ok", 4000)
+                    return
+                except OSError:
+                    pass
+            try:
+                tmp.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+        self.worker(job, on_done=done, on_fail=lambda e: None)
+
     def _normalize_cfr(self, path):
         """后台把 VFR 时间表规整为 CFR，完成后刷新诊断文字。"""
         def job():
@@ -3099,7 +3171,13 @@ class RecordPage(BasePage):
                 it.setData(Qt.UserRole, f)
                 self.file_table.setItem(i, col, it)
         self._update_video_hint(files)
-        if self.chk_cfr.isChecked():
+        if self.cfg_remux_enabled():
+            mp4s = [f for f in files if str(f).lower().endswith(".mp4")]
+            for f in mp4s:
+                self._faststart_remux(Path(f))
+        if self.chk_cfr.isChecked() and self._engine != "scrcpy":
+            # scrcpy 引擎产物已经过平滑补帧（空洞填充+恒定帧率），
+            # 且录制后还会做 ffmpeg faststart 重封装——不再做文件级 CFR 规整
             mp4 = [f for f in files if str(f).lower().endswith(".mp4")]
             if mp4:
                 # 含音频轨的文件（scrcpy 引擎）不能规整 CFR——会破坏音画同步
@@ -11412,6 +11490,22 @@ def main():
         print("[OK] M1 通过：H.264 码流可解析" if info.get("ok")
               else "[X] M1 未通过：缺少 SPS/PPS/IDR，码流可能不是 raw H.264")
         return 0 if info.get("ok") else 1
+
+    if "--ffmpeg-test" in sys.argv:
+        # 打包后验证内置 ffmpeg 物化与可用性（faststart 重封装依赖）
+        p = AdbClient.ffmpeg_path()
+        if p and Path(p).exists():
+            try:
+                r = subprocess.run([p, "-version"], capture_output=True, timeout=60)
+                line = r.stdout.decode("utf-8", "replace").splitlines()[0]
+                print(f"[OK] ffmpeg 就绪：{p}")
+                print(f"     {line}")
+                return 0
+            except Exception as exc:
+                print(f"[X] ffmpeg 执行失败：{exc}")
+                return 1
+        print(f"[X] ffmpeg 未找到（path={p or '空'}）")
+        return 1
 
     if "--selftest-net" in sys.argv:
         # 打包后验证 HTTPS 是否可用（ssl/OpenSSL 是否被正确收集）

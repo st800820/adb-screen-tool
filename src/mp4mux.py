@@ -172,6 +172,51 @@ class H264Mp4Muxer:
     def audio_ready(self):
         return bool(self._asc and self._a_samples and self._a_pts)
 
+    # ---------- 平滑重采样（空洞填充 + CFR） ----------
+
+    def smooth_video(self, min_fps=10, max_fps=30):
+        """对视频帧序列做「空洞填充 + 恒定帧率」重采样（须在 finalize 前调用）。
+
+        背景：弱设备编码器欠载时输出 VFR——局部正常、偶发 0.9~2s 长空洞，
+        播放器表现为严重卡顿。处理：
+        1. 目标帧率取「间隔中位数」并夹在 [min_fps, max_fps]；
+        2. 从首帧 PTS 起按等间隔铺网格，每个网格点放「≤该时刻的最近帧」
+           （复制样本数据，实时流语义下画面正确）；
+        3. 空洞被按正常节奏填充，全轨变成恒定帧率，任何播放器均可平滑播放。
+
+        音画同步：视频网格铺满原 PTS 区间（总时长不变），音频轨不动。
+        体积代价：长空洞处复制帧约 (码率×空洞时长) 的重复数据，默认可接受。
+
+        已接近恒定帧率且帧率达标时跳过（返回 False），避免好设备白白膨胀体积。
+        """
+        n = len(self._pts)
+        if n < 4:
+            return False
+        gaps = sorted(self._pts[i] - self._pts[i - 1] for i in range(1, n))
+        med = gaps[(n - 1) // 2]
+        if med <= 0:
+            return False
+        fps = max(min_fps, min(max_fps, int(round(1_000_000 / med))))
+        step = 1_000_000 // fps
+        span = self._pts[-1] - self._pts[0]
+        # 已经足够平滑（最长间隔 <1.8 步长 且 帧密度达标）→ 不处理
+        if gaps[-1] <= step * 1.8 and n >= max(span / 1e6 * fps * 0.75, 8):
+            return False
+        sync_set = set(self._sync)
+        new_pts, new_samples, new_sync = [], [], []
+        j = 0
+        t = self._pts[0]
+        while t <= self._pts[-1]:
+            while j + 1 < n and self._pts[j + 1] <= t:
+                j += 1
+            new_pts.append(t)
+            new_samples.append(self._samples[j])
+            if (j + 1) in sync_set:
+                new_sync.append(len(new_samples))
+            t += step
+        self._pts, self._samples, self._sync = new_pts, new_samples, new_sync
+        return True
+
     # ---------- 内部：轨构造 ----------
 
     def _stts_bytes(self, deltas):
@@ -209,10 +254,21 @@ class H264Mp4Muxer:
 
         stss = _full(b"stss", 0, 0, struct.pack(">I", len(self._sync)) + b"".join(
             struct.pack(">I", s) for s in self._sync))
-        stsc = _full(b"stsc", 0, 0, struct.pack(">III", 1, n, 1))
+        # 每样本一个 chunk（stsc 单条 (1,1,1) + stco n 条）：这是各播放器
+        # 兼容性最好的标准写法。实测「单 chunk 装 n 样本」的写法会让
+        # ffmpeg 报 contradictory STSC and STCO 并拒绝打开（v1.14.2 修复）。
+        # 注意 entry_count 必须显式写出——此前漏写 4 字节导致 ffmpeg
+        # overread、样本定位全错、0 帧可读（「录像打不开」的第二个根因）。
+        stsc = _full(b"stsc", 0, 0, struct.pack(">IIII", 1, 1, 1, 1))
         stsz = _full(b"stsz", 0, 0, struct.pack(">II", 0, n)
                      + b"".join(struct.pack(">I", len(s)) for s in self._samples))
-        stco = _full(b"stco", 0, 0, struct.pack(">II", 1, first_chunk_off))
+        offsets = []
+        off = first_chunk_off
+        for s in self._samples:
+            offsets.append(off)
+            off += len(s)
+        stco = _full(b"stco", 0, 0, struct.pack(">I", n)
+                     + b"".join(struct.pack(">I", o) for o in offsets))
         stbl = _box(b"stbl", stsd + self._stts_bytes(deltas) + stss + stsc + stsz + stco)
 
         vmhd = _full(b"vmhd", 0, 1, struct.pack(">HHH", 0, 0, 0))
@@ -252,10 +308,16 @@ class H264Mp4Muxer:
         mp4a = struct.pack(">I", 8 + len(stsd_entry)) + b"mp4a" + stsd_entry
         stsd = _full(b"stsd", 0, 0, struct.pack(">I", 1) + mp4a)
 
-        stsc = _full(b"stsc", 0, 0, struct.pack(">III", 1, n, 1))
+        stsc = _full(b"stsc", 0, 0, struct.pack(">IIII", 1, 1, 1, 1))
         stsz = _full(b"stsz", 0, 0, struct.pack(">II", 0, n)
                      + b"".join(struct.pack(">I", len(s)) for s in self._a_samples))
-        stco = _full(b"stco", 0, 0, struct.pack(">II", 1, first_chunk_off))
+        offsets = []
+        off = first_chunk_off
+        for s in self._a_samples:
+            offsets.append(off)
+            off += len(s)
+        stco = _full(b"stco", 0, 0, struct.pack(">I", n)
+                     + b"".join(struct.pack(">I", o) for o in offsets))
         stbl = _box(b"stbl", stsd + self._stts_bytes(deltas) + stsc + stsz + stco)
 
         smhd = _full(b"smhd", 0, 0, struct.pack(">HH", 0, 0))
@@ -300,9 +362,14 @@ class H264Mp4Muxer:
             total_ms = max(total_ms, audio_ms)
         next_track = 3 if with_audio else 2
 
+        # ISO 14496-12：rate(4)+volume(2)+reserved(2)+reserved(8)+pre_defined(4)=20 字节。
+        # 此前 pack(">IHh")+10 零只有 18 字节——mvhd 短 2 字节导致 matrix 等字段
+        # 整体错位，严格解析器（Windows 播放器/ffprobe）直接判定文件损坏；
+        # 自研宽松解析器按 size 遍历未发现（v1.14.1「录像打不开」的真实根因）。
         mvhd = _full(b"mvhd", 0, 0, struct.pack(">IIII", 0, 0, 1000, total_ms)
-                     + struct.pack(">IHh", 0x00010000, 0x0100, 0)
-                     + b"\x00" * 10 + _MATRIX
+                     + struct.pack(">IH", 0x00010000, 0x0100)   # rate + volume
+                     + b"\x00" * 14                             # reserved2+8 + pre_defined4
+                     + _MATRIX
                      + b"\x00" * 24 + struct.pack(">I", next_track))
         moov = _box(b"moov", mvhd + b"".join(traks))
 

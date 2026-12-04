@@ -20,7 +20,7 @@ import urllib.request
 
 OWNER = "st800820"
 REPO = "adb-screen-tool"
-TAG = "v1.14.1"
+TAG = "v1.14.2"
 API = f"https://api.github.com/repos/{OWNER}/{REPO}"
 UPLOAD = f"https://uploads.github.com/repos/{OWNER}/{REPO}/releases"
 
@@ -71,43 +71,43 @@ FILES = {
 # v1.5.0 的旧英文名截图已在首次发版时移除，故此处必须保持为空。
 DELETES = ()
 
-RELEASE_BODY = """## v1.14.1
+RELEASE_BODY = """## v1.14.2
 
-**录屏「仍卡顿 / 无声音」根因修复 + 电源图标修复**；v1.14.0 的紧急补丁版。
+**「录像无法打开」根因修复 + 内置 ffmpeg 录屏增强**；本版产物约 109 MB（按用户要求不再限制 30 MB）。
 
-### 录屏卡顿（主根因：配置迁移缺失）
+### 录像打不开的根因（两处封装 bug，均用严格校验器+ffmpeg 双重复现确认）
 
-- v1.14.0 虽把录制引擎默认改为 scrcpy + 平滑补帧，但**老用户配置里保留的
-  `rec_engine: "screenrecord"` 原样生效**，修复根本没被走到——本版自动迁移：
-  旧配置的 screenrecord 引擎 → scrcpy；原始分辨率 → 长边 800（弱设备流畅）。
-  两项在录制页均可手动改回。
-- 启动录制时横幅明确显示当前链路：「引擎 scrcpy · 平滑补帧 开/关 · 录内部音频/无声」。
+1. **mvhd box 少 2 字节**：rate/volume/reserved 区段 18 字节 ≠ ISO 14496 的 20 字节，
+   导致后续字段整体错位——严格解析器（Windows 播放器等）直接判定文件损坏；
+   自研校验器按 size 遍历未暴露（已补严格校验器 `temp/strict_mp4_check.py`：
+   mvhd/tkhd/mdhd 长度精确匹配、stts/stsz/stsc 样本数一致性、stco 越界、时长一致性）。
+2. **stsc box 缺 entry_count**：少了 4 字节，ffmpeg 报
+   "contradictionary STSC and STCO"、0 帧可读。同时把 chunk 布局改为
+   **每样本一个 chunk**（stsc 单条 + stco 逐样本 offset），各播放器兼容性最佳。
 
-### 无声音（平台硬限制，提前明示）
+修复后 ffmpeg 完整解码验证：10 秒双轨（视频 164 帧 + AAC 470 帧）全通，
+`-c copy` faststart 重封装再解码 270 帧全绿。
 
-- scrcpy 官方限制：**内部音频捕获仅 Android 11+（API 30+）提供**。
-  Android 6~10 的电视盒子（含本工具目标设备）录不到内部声音是系统级限制，
-  任何工具（含 scrcpy 官方、开心电视助手）均无解。
-- 本版在录制页按连接设备实时检测：低于 Android 11 时禁用音频复选框并
-  明确提示原因；Android 11+ 显示「支持录制内部音频」。
+### 内置 ffmpeg（约 81 MB，用户授权放开体积限制）
 
-### 电源图标
-
-- 16px 下细竖线被缩放吞掉只剩 C 形弧（三次反馈的真实根因）——改用
-  2.4 宽弧线 + 矩形填充竖线，现为标准 ⏻ 符号。
+- 录制完成后自动对 scrcpy 产物做 **faststart 重封装**（`-c copy` 流复制，秒级）：
+  moov 前置，任何播放器/网盘预览即点即开；重封装本身即一次严格容器校验，
+  万一封装有瑕疵自动重写兜底（失败保留原文件）。
+- 首次运行物化到 `%LOCALAPPDATA%/ADBScreenTool/ffmpeg/`，与内置 adb 同机制。
 
 ### 其他
 
-- 新装默认录制分辨率改为「长边 800」（弱设备流畅推荐，可改回）。
-- 临时文件清理：删除约 250MB 测试录像/截图/打包中间产物。
+- scrcpy 产物跳过文件级 CFR 规整（平滑补帧已保证恒定帧率，避免重复改写）。
+- 新增发现：小米盒子（24129PN74C，Android 14）音频捕获实测可用
+  （48 kHz 立体声，10 秒 470 帧）——此前「MIUI 音频捕获全部失败」的结论不成立，
+  依设备而定；低于 Android 11 仍为系统级无解。
 
 ### 验证
 
-- 配置迁移单测、离屏回归 9/9、A6 盒子（API 23）音频提示与禁用、图标渲染目检均通过。
-- 产物约 28 MB。
-
-> 本软件仅用于自有设备的运维与调试；使用者需自行确保操作符合所在组织的合规要求。
+- 严格校验器 + ffmpeg 双通道：修复前两处 bug 均可稳定复现、修复后全绿。
+- 离屏回归 9/9；真机（小米盒子 A14）录制→校验→remux→解码全链路通过。
 """
+
 
 
 def get_token() -> str:
@@ -182,7 +182,7 @@ def main() -> None:
     # 3) 建树 + 提交
     _, tree = api("POST", f"{API}/git/trees", {"base_tree": base_tree, "tree": entries})
     _, new_commit = api("POST", f"{API}/git/commits", {
-        "message": "fix(v1.14.1): 老配置录屏引擎自动迁移（screenrecord→scrcpy+长边800，卡顿修复生效）+ 音频支持按 Android 版本明示（<11 禁用并提示）+ 电源图标 16px 细线丢失修复",
+        "message": "fix(v1.14.2): 录像无法打开根因修复（mvhd 少 2 字节 + stsc 缺 entry_count，严格校验器与 ffmpeg 双重复现）+ 每样本 chunk 布局 + 内置 ffmpeg 录制后 faststart 重封装 + scrcpy 跳过文件级 CFR",
         "tree": tree["sha"],
         "parents": [base_sha],
     })
