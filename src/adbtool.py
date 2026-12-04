@@ -64,7 +64,7 @@ except Exception:  # pragma: no cover
 
 
 APP_NAME = "ADB Screen Tool"
-APP_VERSION = "1.11.0"
+APP_VERSION = "1.12.0"
 APP_AUTHOR = "涛声依旧"
 APP_EMAIL = "st800820@gmail.com"
 APP_REPO = "https://github.com/st800820/adb-screen-tool"
@@ -5551,15 +5551,13 @@ class ControlPage(BasePage):
         llay.setSpacing(10)
 
         remote = Card("遥控器")
-        remote.add(self._hint("方向键长按连发 · 中心确定键；频道与上下键功能相同，已合并"))
 
-        def mk_button(text, kind, handler, danger=False):
+        def mk_button(text, kind, handler, danger=False, red_icon=False):
             b = QPushButton(text)
             b.setObjectName("DangerButton" if danger else "SoftButton")
             b.setMinimumHeight(28)
-            b.setIcon(key_icon(kind, "#B91C1C" if danger else "#2563EB"))
+            b.setIcon(key_icon(kind, "#B91C1C" if (danger or red_icon) else "#2563EB"))
             b.setIconSize(QSize(16, 16))
-            b.setLayoutDirection(Qt.RightToLeft)   # 图标显示在文字右侧
             b.setCursor(Qt.PointingHandCursor)
             b.clicked.connect(handler)
             return b
@@ -5576,7 +5574,7 @@ class ControlPage(BasePage):
             (("音量 −", "voldown", lambda: self.key("VOLUME_DOWN")),
              ("音量 +", "volup", lambda: self.key("VOLUME_UP")),
              ("静音", "mute", lambda: self.key("VOLUME_MUTE")),
-             ("电源", "power", lambda: self.key("POWER"))),
+             ("电源", "power", lambda: self.key("POWER"), True)),
             (("播放/暂停", "playpause", lambda: self.key("MEDIA_PLAY_PAUSE")),
              ("快退", "rew", lambda: self.key("MEDIA_REWIND")),
              ("快进", "ff", lambda: self.key("MEDIA_FAST_FORWARD")),
@@ -5588,13 +5586,15 @@ class ControlPage(BasePage):
             (("清理后台", "clean", self.quick_clean_background),
              ("清理缓存", "cache", self.quick_trim_caches),
              ("唤醒", "wake", lambda: self.key("KEYCODE_WAKEUP")),
-             ("息屏", "sleep", lambda: self.key("KEYCODE_SLEEP"))),
+             ("息屏", "sleep", lambda: self.key("KEYCODE_SLEEP"), True)),
         )
         for row in rows:
             rl = QHBoxLayout()
             rl.setSpacing(6)
-            for text, kind, handler in row:
-                rl.addWidget(mk_button(text, kind, handler))
+            for item in row:
+                text, kind, handler = item[:3]
+                red = bool(item[3]) if len(item) > 3 else False
+                rl.addWidget(mk_button(text, kind, handler, red_icon=red))
             remote.add_layout(rl)
 
         self.quick_status = QLabel("")
@@ -5740,6 +5740,7 @@ class ControlPage(BasePage):
         prow.addStretch(1)
         preset.add_layout(prow)
         preset_wrap = QWidget()
+        preset_wrap.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         pcol = QVBoxLayout(preset_wrap)
         pcol.setContentsMargins(0, 0, 0, 0)
         pcol.addWidget(preset, 0, Qt.AlignTop)
@@ -5783,11 +5784,17 @@ class ControlPage(BasePage):
         self.macro_status = QLabel("尚未录制")
         self.macro_status.setObjectName("Hint")
         self.macro_status.setWordWrap(True)
+        self.macro_status.setMinimumHeight(30)
         macro.add(self.macro_status)
         macro_wrap = QWidget()
+        macro_wrap.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         mcol = QVBoxLayout(macro_wrap)
         mcol.setContentsMargins(0, 0, 0, 0)
         mcol.addWidget(macro, 0, Qt.AlignTop)
+        self.preset_status = QLabel("共 0 个预设")
+        self.preset_status.setObjectName("Hint")
+        self.preset_status.setMinimumHeight(30)
+        preset.add(self.preset_status)
         twin = QHBoxLayout()
         twin.setSpacing(14)
         twin.addWidget(preset_wrap, 1)
@@ -6247,8 +6254,8 @@ class ControlPage(BasePage):
             table.setItem(i, 0, it0)
             table.setItem(i, 1, it1)
         self.macro_status.setText(
-            "尚未录制" if not rows
-            else f"已保存 {len(rows)} 个宏；选中后点「回放」，双击行也可回放。")
+            "尚未录制。点「开始录制」后在遥控器上按键。" if not rows
+            else f"已保存 {len(rows)} 个宏；选中后「回放」，双击行也可回放。")
 
     def start_macro(self):
         if not self.require_device():

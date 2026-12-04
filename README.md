@@ -33,7 +33,8 @@
 
 | 方式 | 说明 |
 |---|---|
-| [Releases v1.11.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.11.0) | `ADB_Screen_Tool.exe`（约 28 MB），**推荐**：**遥控器按键化布局 + 应用/性能自动加载 + 设备信息合并** |
+| [Releases v1.12.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.12.0) | `ADB_Screen_Tool.exe`（约 28 MB），**推荐**：**遥控器图标与配色调整 + 预设/宏等宽同屏** |
+| [Releases v1.11.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.11.0) | 遥控器按键化布局 + 应用/性能自动加载 + 设备信息合并 |
 | [Releases v1.10.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.10.0) | VFR→CFR 录制规整 + 截图实时预览 + 网络抓包 |
 | [Releases v1.9.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.9.0) | 录制质量诊断 + 芯片参数 + MAC 复制 + 版本检查 |
 | [Releases v1.8.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.8.0) | 快捷操作 + 按键宏 + 遥控区紧凑化 + 诊断采集左右分栏 |
