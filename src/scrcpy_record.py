@@ -100,13 +100,14 @@ class ScrcpyRecorder:
 
     # ---------- 启动 ----------
     def start(self, out_path: Path, mode="raw", audio=False,
-              max_size=1280, bit_rate=8000000, max_fps=30):
+              max_size=1280, bit_rate=8000000, max_fps=30, smooth=True):
         if mode not in ("raw", "mp4"):
             raise ScrcpyError(f"未知模式：{mode}")
         if audio and mode != "mp4":
             raise ScrcpyError("音频仅在 mp4 模式下可用")
         self.mode = mode
         self.audio = audio
+        self.smooth = smooth      # 停止时是否做「空洞填充+CFR」平滑重采样
         self.audio_active = False
         self.audio_note = ""
         self._out_path = Path(out_path)
@@ -196,7 +197,8 @@ class ScrcpyRecorder:
         if codec != "h264":
             raise ScrcpyError(f"非 H.264 码流：{codec}")
         self.width, self.height = struct.unpack(">II", meta[4:12])
-        self._mux = H264Mp4Muxer(self.width, self.height)
+        self._mux = H264Mp4Muxer(
+            self.width, self.height, spool_dir=self._out_path.parent)
 
         if self.audio_sock is not None:
             head = extra + (self._recv_exact(self.audio_sock, 4 - len(extra), stall=8) or b"")
@@ -377,9 +379,19 @@ class ScrcpyRecorder:
             # 仅在已收到视频 config（可成片）时封装；握手早期失败直接放弃，避免掩盖原始错误
             if getattr(self._mux, "sps", None) and getattr(self._mux, "pps", None):
                 try:
+                    # 弱设备空洞填充+恒定帧率（失败不阻断封装，保留原始帧）
+                    if getattr(self, "smooth", True):
+                        try:
+                            self._mux.smooth_video()
+                        except Exception:
+                            pass
                     self._mux.finalize(self._out_path)
                 except Exception as exc:
                     mux_err = exc
+            try:
+                self._mux.close()
+            except Exception:
+                pass
             self._mux = None
         try:
             self.adb.shell("pkill -f com.genymobile.scrcpy.Server", timeout=10)

@@ -4,6 +4,7 @@ __pycache__/
 *.egg-info/
 .venv/
 venv/
+.tooling/
 
 # ---- 构建产物 ----
 build/
@@ -19,6 +20,8 @@ tools/platform-tools/
 
 # ---- 运行时产物 ----
 config.json
+app_labels.json
+diagnostics/
 output/
 *.log
 
