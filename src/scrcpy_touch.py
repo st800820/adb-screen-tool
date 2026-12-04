@@ -1,0 +1,196 @@
+# -*- coding: utf-8 -*-
+"""scrcpy 触控直控会话（control-only，无视频流）。
+
+复用内嵌 scrcpy-server.jar（2.4），以 `video=false audio=false control=true`
+启动，只开控制通道：
+- 鼠标点击/拖拽映射为 TYPE_INJECT_TOUCH_EVENT（32 字节定长消息）
+- 坐标空间 = 设备实际分辨率（调用方用 wm size 取得后传入）
+
+控制消息格式（scrcpy 2.4 control_msg.h）
+    type(1)=0x02 + action(1) + pointer_id(8) + x(4) + y(4)
+    + width(2) + height(2) + pressure(2) + action_button(4) + buttons(4)
+    action: 0=DOWN 1=UP 2=MOVE；pointer_id=-1（通用手指）；
+    pressure down/move=0xFFFF、up=0；action_button/buttons 左键=1。
+
+设备可能异步回发剪贴板等 device message，需定期 drain（read 丢弃），
+否则发送缓冲堆积可能阻塞。socket 收发均加锁，支持 UI 线程外调用。
+"""
+
+import random
+import socket
+import struct
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+REMOTE_JAR = "/data/local/tmp/scrcpy-server.jar"
+
+TOUCH_TYPE = 0x02
+ACTION_DOWN, ACTION_UP, ACTION_MOVE = 0, 1, 2
+POINTER_ID_GENERIC = 0xFFFFFFFFFFFFFFFF
+BTN_PRIMARY = 1
+MAX_PRESSURE = 0xFFFF
+
+
+class TouchError(RuntimeError):
+    pass
+
+
+class TouchSession:
+    """一条 scrcpy 控制通道：tap / swipe 注入。"""
+
+    def __init__(self, adb, serial: str, jar_path: Path, width: int, height: int):
+        self.adb = adb
+        self.serial = serial
+        self.jar_path = Path(jar_path)
+        self.width = int(width)
+        self.height = int(height)
+        self.proc = None
+        self.sock = None
+        self.port = 0
+        self.scid = random.randint(1, 0x7FFFFFFF)
+        self._lock = threading.Lock()
+
+    # ---------- 启动 ----------
+    def start(self):
+        if not self.jar_path.exists():
+            raise TouchError(f"缺少 server jar：{self.jar_path}")
+        rc, out, err = self.adb.push(str(self.jar_path), REMOTE_JAR, timeout=120)
+        if rc != 0:
+            raise TouchError(f"推送 scrcpy-server 失败：{(err or out).strip()[:200]}")
+        self.port = self._free_port()
+        rc, out, err = self.adb.run(
+            self.adb._s(["forward", f"tcp:{self.port}",
+                         f"localabstract:scrcpy_{self.scid:08x}"]), timeout=20)
+        if rc != 0:
+            raise TouchError(f"端口转发失败：{(err or out).strip()[:200]}")
+
+        args = [
+            f"CLASSPATH={REMOTE_JAR}", "app_process", "/",
+            "com.genymobile.scrcpy.Server", "2.4",
+            f"scid={self.scid:08x}",
+            "log_level=info",
+            "video=false", "audio=false",
+            "control=true", "tunnel_forward=true",
+            "send_dummy_byte=false",
+        ]
+        cmd = [self.adb.adb_path] + self.adb._s(["shell"] + args)
+        self.proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            startupinfo=self.adb._startupinfo())
+        self.sock = self._connect(8)
+        # 立即发一个无副作用事件验证通道（ACTION_MOVE 单点原位，设备不响应动作）
+        try:
+            self._send_touch(ACTION_MOVE, self.width // 2, self.height // 2)
+        except OSError as exc:
+            raise TouchError(f"控制通道不可用：{exc}")
+
+    def _free_port(self) -> int:
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        return port
+
+    def _connect(self, deadline_s: float):
+        """循环连接直到 socket 稳定可读（EOF 则重试，同录制侧经验）。"""
+        end = time.time() + deadline_s
+        while time.time() < end:
+            try:
+                sock = socket.create_connection(("127.0.0.1", self.port), timeout=1.5)
+            except OSError:
+                time.sleep(0.15)
+                continue
+            sock.settimeout(0.8)
+            try:
+                first = sock.recv(1)
+            except socket.timeout:
+                return sock          # 无数据但连接保持 = 已就绪（control 无探活字节）
+            if first:
+                return sock          # 收到 device message 也算就绪
+            sock.close()             # EOF：设备端未就绪
+            time.sleep(0.15)
+        raise TouchError("连接 scrcpy 控制通道超时")
+
+    # ---------- 注入 ----------
+    def _msg(self, action, x, y, buttons):
+        return struct.pack(
+            ">BBQIIHHIHHII",
+            TOUCH_TYPE, action, POINTER_ID_GENERIC,
+            int(x), int(y), self.width, self.height,
+            MAX_PRESSURE if action != ACTION_UP else 0,
+            BTN_PRIMARY if action != ACTION_UP else 0, 0,
+            buttons, 0)[:32]
+
+    def _send_touch(self, action, x, y, buttons=BTN_PRIMARY):
+        data = self._msg(action, x, y, buttons)
+        with self._lock:
+            if not self.sock:
+                raise TouchError("会话未启动")
+            self.sock.sendall(data)
+
+    def drain(self):
+        """读掉设备回发消息（剪贴板等），防止接收缓冲堆积。"""
+        if not self.sock:
+            return
+        try:
+            self.sock.setblocking(False)
+            while True:
+                try:
+                    if not self.sock.recv(65536):
+                        break
+                except BlockingIOError:
+                    break
+            self.sock.setblocking(True)
+            self.sock.settimeout(1.0)
+        except OSError:
+            pass
+
+    def tap(self, x, y):
+        self._send_touch(ACTION_DOWN, x, y)
+        time.sleep(0.02)
+        self._send_touch(ACTION_UP, x, y, buttons=0)
+
+    def swipe(self, x1, y1, x2, y2, ms=300):
+        ms = max(80, int(ms))
+        steps = max(4, min(40, ms // 16))
+        self._send_touch(ACTION_DOWN, x1, y1)
+        for i in range(1, steps):
+            t = i / steps
+            self._send_touch(ACTION_MOVE,
+                             x1 + (x2 - x1) * t, y1 + (y2 - y1) * t)
+            time.sleep(ms / steps / 1000)
+        self._send_touch(ACTION_MOVE, x2, y2)
+        self._send_touch(ACTION_UP, x2, y2, buttons=0)
+
+    # ---------- 停止 ----------
+    def stop(self):
+        with self._lock:
+            if self.sock:
+                try:
+                    self.sock.close()
+                except Exception:
+                    pass
+                self.sock = None
+        # 关闭控制通道后 server 自行退出，仍兜底清理
+        try:
+            self.adb.shell("pkill -f com.genymobile.scrcpy.Server", timeout=10)
+        except Exception:
+            pass
+        try:
+            if self.proc:
+                self.proc.terminate()
+                self.proc.wait(timeout=3)
+        except Exception:
+            pass
+        self.proc = None
+        try:
+            self.adb.run(self.adb._s(["forward", "--remove", f"tcp:{self.port}"]),
+                         timeout=10)
+        except Exception:
+            pass
+
+    @property
+    def alive(self):
+        return self.sock is not None
