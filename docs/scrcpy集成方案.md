@@ -1,8 +1,8 @@
-# scrcpy 内嵌集成方案（内嵌 server + 自研封装）
+# scrcpy 内嵌录制实现记录（历史方案）
 
 > 目标：在 ADB Screen Tool 内实现「带声音、稳定帧率」的录屏，保持**单文件、免安装**。
 > 参考实现：https://github.com/Genymobile/scrcpy （Apache-2.0）
-> 状态：**方案已定，待实现**（v1.12.0 仅完成 UI 调整）
+> 状态：**已集成**。当前默认引擎为 scrcpy；实现位于 `src/scrcpy_record.py` 与 `src/mp4mux.py`。下方保留早期设计过程，参数和能力请以源码、README 与当前 UI 为准。
 
 ## 1. 为什么选 scrcpy 而不是继续用 screenrecord
 

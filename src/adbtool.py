@@ -66,10 +66,10 @@ except Exception:  # pragma: no cover
 
 
 APP_NAME = "ADB Screen Tool"
-APP_VERSION = "1.14.2"
+APP_VERSION = "1.15.0"
 APP_AUTHOR = "涛声依旧"
-APP_EMAIL = "st800820@gmail.com"
 APP_REPO = "https://github.com/st800820/adb-screen-tool"
+APP_FEEDBACK = f"{APP_REPO}/issues"
 DEFAULT_IP_PREFIX = ("192", "168")
 REMOTE_TMP = "/sdcard/_adbtool_tmp.png"
 # screenrecord 单段时长上限（旧版 Android 硬限制 180 秒，超过则自动分段）
@@ -170,7 +170,7 @@ class Config:
         "known_devices": [],       # [{"serial": "...", "name": "...", "last": "..."}]
         # 录制后是否把 VFR 时间表规整为 CFR
         "rec_cfr": True,
-        # 录制引擎：screenrecord（默认）/ scrcpy（实验，可录内部音频）
+        # 录制引擎：scrcpy（默认）/ screenrecord（旧设备兼容回退）
         "rec_engine": "scrcpy",    # scrcpy 实测弱设备帧率远高于 screenrecord
         "rec_audio": False,        # scrcpy 引擎是否录制内部音频
         "rec_smooth": True,        # scrcpy 停止时空洞填充+恒定帧率重采样
@@ -2298,24 +2298,11 @@ class RecordPage(BasePage):
         right.add(self.video_hint)
 
         note = QLabel(
-            "说明：录制由设备端 screenrecord 完成。程序会先探测设备能力："
-            "新版 Android（Android 13 及以上）单段可录到 1800 秒且支持不限时长，"
-            "长录制一般不会产生分段；旧版 Android（如 4.4）单段硬限 180 秒，"
-            "超过则自动分段续录。\n"
-            "若本次录制产生了多个分段，默认会自动合并为一个完整文件"
-            "（无损重新封装，不重新编码，画质无损、体积不增），"
-            "合并成功后删除中间分段，只保留完整文件；"
-            "WebM 格式暂不支持自动合并，会保留全部分段。\n"
-            "停止时向设备端进程发送中断信号，保证生成的 MP4 索引完整、可直接播放。"
-            "WebM 输出依赖设备支持，不支持时自动回退为 MP4。\n"
-            "Android 11+ 在息屏或锁屏状态下会拒绝录制，程序已自动在开始前唤醒屏幕并解除锁屏。"
-            "定时方式可选立即、延迟、每日、指定开始时间、开始+结束时段（结束时刻到达自动停止），"
-            "定时生效期间请保持软件运行。\n"
-            "关于声音：设备端 screenrecord 不采集音频，Android 10 及以下系统层面就无法抓内部音频。\n"
-            "scrcpy 内嵌引擎（录制引擎下拉选择，实验特性）通过内嵌 scrcpy server 录制，"
-            "支持勾选「录制内部音频」把声音一起封装进 MP4（需 Android 11+）；"
-            "设备不支持音频或捕获异常时自动降级为无声录制并提示，录制失败会自动回退 screenrecord 引擎。"
-            "含音频轨的文件不会做 CFR 规整（避免音画不同步）。")
+            "录制前会唤醒设备，并按 Android 版本探测单段时长；旧设备超限时自动分段。"
+            "停止后程序会完成封装、检查与列表刷新，再提示文件可打开。\n"
+            "声音仅适用于 scrcpy 引擎和 Android 11+；厂商系统可能限制内部音频。"
+            "音频录制不可用时会保留无声画面，并在结果中说明。"
+            "定时录制期间请保持本程序运行。")
         note.setObjectName("Hint")
         note.setWordWrap(True)
         right.add(note)
@@ -3017,20 +3004,24 @@ class RecordPage(BasePage):
     def cfg_remux_enabled(self):
         return bool(self.main.cfg["rec_remux"]) and self._engine == "scrcpy"
 
-    def _faststart_remux(self, path: Path):
+    def _faststart_remux(self, path: Path, on_done=None):
         """录制完成后用内置 ffmpeg 重封装（-c copy 流复制，秒级）。
 
         作用：moov 移到文件头（faststart），任何播放器/网盘预览即点即开；
         同时由 ffmpeg 严格校验容器，万一封装有瑕疵自动重写兜底。
         失败时保留原文件不动（原文件本身已可播放）。
         """
-        ffmpeg = AdbClient.ffmpeg_path()
-        if not ffmpeg or not path.exists() or path.stat().st_size < 1024:
+        if not path.exists() or path.stat().st_size < 1024:
+            if on_done:
+                on_done(False)
             return
         tmp = path.with_suffix(".fs.mp4")
 
         def job():
             import subprocess as sp
+            ffmpeg = AdbClient.ffmpeg_path()
+            if not ffmpeg:
+                return -1
             r = sp.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
                         "-i", str(path), "-c", "copy",
                         "-movflags", "+faststart", str(tmp)],
@@ -3038,20 +3029,30 @@ class RecordPage(BasePage):
             return r.returncode
 
         def done(rc):
+            optimized = False
             if rc == 0 and tmp.exists() and tmp.stat().st_size > 1024:
                 try:
                     os.replace(tmp, path)
-                    self.main.banner.show_msg(
-                        f"已优化录制文件（faststart）：{path.name}", "ok", 4000)
-                    return
+                    optimized = True
                 except OSError:
                     pass
+            if not optimized:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except Exception:
+                    pass
+            if on_done:
+                on_done(optimized)
+
+        def fail(_error):
             try:
                 tmp.unlink(missing_ok=True)
             except Exception:
                 pass
+            if on_done:
+                on_done(False)
 
-        self.worker(job, on_done=done, on_fail=lambda e: None)
+        self.worker(job, on_done=done, on_fail=fail)
 
     def _normalize_cfr(self, path):
         """后台把 VFR 时间表规整为 CFR，完成后刷新诊断文字。"""
@@ -3150,7 +3151,6 @@ class RecordPage(BasePage):
         # 每日定时需保持待命状态，保证次日仍能自动触发
         if self.schedule_combo.currentData() != "daily":
             self._armed = False
-        self.btn_start.setEnabled(True)
         self.btn_stop.setEnabled(False)
         self.progress.setVisible(False)
         self.file_table.setRowCount(len(files))
@@ -3171,10 +3171,6 @@ class RecordPage(BasePage):
                 it.setData(Qt.UserRole, f)
                 self.file_table.setItem(i, col, it)
         self._update_video_hint(files)
-        if self.cfg_remux_enabled():
-            mp4s = [f for f in files if str(f).lower().endswith(".mp4")]
-            for f in mp4s:
-                self._faststart_remux(Path(f))
         if self.chk_cfr.isChecked() and self._engine != "scrcpy":
             # scrcpy 引擎产物已经过平滑补帧（空洞填充+恒定帧率），
             # 且录制后还会做 ffmpeg faststart 重封装——不再做文件级 CFR 规整
@@ -3197,6 +3193,61 @@ class RecordPage(BasePage):
         val, unit = self._fmt_size(total)
         self.metric_size.set_value(val, unit)
         errors = [e for e in (errors or []) if e]
+        mp4s = [f for f in files if str(f).lower().endswith(".mp4")]
+        if self.cfg_remux_enabled() and mp4s:
+            self.file_table.setEnabled(False)
+            self.state_lbl.setText("录制已停止，正在整理并校验文件…")
+            remux_failures = []
+
+            def remux_next(index=0):
+                if index >= len(mp4s):
+                    self.file_table.setEnabled(True)
+                    self._update_file_table_sizes(files)
+                    self._update_video_hint(files)
+                    final_errors = list(errors)
+                    if remux_failures:
+                        final_errors.append(
+                            f"{len(remux_failures)} 个文件未完成快速打开优化，已保留原始录像")
+                    self._report_finished(files, final_errors)
+                    return
+                self._faststart_remux(
+                    Path(mp4s[index]),
+                    on_done=lambda ok: (remux_failures.append(mp4s[index]) if not ok else None,
+                                        remux_next(index + 1)))
+
+            remux_next()
+            return
+        self._report_finished(files, errors)
+
+    def _update_file_table_sizes(self, files):
+        for row, path in enumerate(files):
+            try:
+                size = os.path.getsize(path)
+            except OSError:
+                size = 0
+            item = self.file_table.item(row, 1)
+            if item:
+                item.setText(human_size(size))
+        total = 0
+        for path in files:
+            try:
+                total += os.path.getsize(path)
+            except OSError:
+                pass
+        val, unit = self._fmt_size(total)
+        self.metric_size.set_value(val, unit)
+
+    def _report_finished(self, files, errors):
+        self.btn_start.setEnabled(True)
+        self.file_table.setEnabled(True)
+        total = 0
+        for path in files:
+            try:
+                total += os.path.getsize(path)
+            except OSError:
+                pass
+        val, unit = self._fmt_size(total)
+        self.metric_size.set_value(val, unit)
         # 合并成功说明不是警告，单独提示
         merge_notes = [e for e in errors if e.startswith("已合并")]
         warns = [e for e in errors if not e.startswith("已合并")]
@@ -8792,7 +8843,8 @@ class AboutPage(BasePage):
         about.add_layout(logo_row)
 
         body = QLabel(f"""
-<b>作者</b>：{APP_AUTHOR}　|　<b>联系邮箱</b>：{APP_EMAIL}<br>
+<b>作者</b>：{APP_AUTHOR}<br>
+<b>问题反馈</b>：<a href="{APP_FEEDBACK}">GitHub Issues</a><br>
 <b>开源仓库</b>：<a href="{APP_REPO}">{APP_REPO}</a><br>
 <b>开源协议</b>：MIT License（允许自由使用、修改、再分发，需保留版权声明）<br>
 <b>当前版本</b>：v{APP_VERSION}<br><br>
@@ -10257,7 +10309,7 @@ class MainWindow(QMainWindow):
         ver.setObjectName("AppVer")
         lay.addWidget(ver)
 
-        meta = QLabel(f"作者：{APP_AUTHOR}　意见反馈：{APP_EMAIL}")
+        meta = QLabel(f"作者：{APP_AUTHOR}　意见反馈：GitHub Issues")
         meta.setObjectName("AppMeta")
         lay.addWidget(meta)
         lay.addSpacing(12)

@@ -13,14 +13,17 @@
   每个数据包 = 一个裸 AAC 帧（MediaCodec 输出无 ADTS）。
 - stts 用真实 PTS 差分 → 天然支持 VFR；视频 timescale=1_000_000（微秒），
   音频 timescale=采样率（Hz，AAC 每样本 1024 tick）；stss 标记视频 IDR。
-- 每轨一个 chunk（视频在前、音频在后），stsc 各一条 + stco 各一个。
-- 文件布局：ftyp + mdat(视频样本+音频样本) + moov(视频trak+音频trak)。
+- 每样本一个 chunk；压缩样本按到达顺序写入临时文件，再输出对应的 stco/co64。
+- 文件布局：ftyp + mdat(交错样本) + moov(视频 trak + 可选音频 trak)。
 
 设计参考了项目内 mp4merge.py 的经验教训：
 **stts 时间单位是 mdhd 的 timescale，不是 mvhd 的**。
 """
 
+import os
+import shutil
 import struct
+import tempfile
 from pathlib import Path
 
 _AAC_FREQ = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050,
@@ -115,20 +118,47 @@ def _build_esds(asc: bytes, max_bitrate=192000):
 
 
 class H264Mp4Muxer:
-    """聚合 scrcpy 帧 → finalize() 时一次性写出 MP4。"""
+    """把 scrcpy 样本暂存到磁盘，再生成 MP4 采样表。"""
 
-    def __init__(self, width=0, height=0):
+    def __init__(self, width=0, height=0, spool_dir=None):
         self.width = int(width)
         self.height = int(height)
         self.sps = None
         self.pps = None
         self._pts = []          # 视频帧 PTS（微秒）
-        self._samples = []      # 视频 AVCC 样本数据
+        self._samples = []      # 视频样本 (暂存文件偏移, 字节数)
         self._sync = []         # IDR 帧序号（1 起始）
         self._asc = None        # AudioSpecificConfig
         self._a_pts = []        # 音频帧 PTS（微秒）
-        self._a_samples = []    # AAC 帧数据（裸帧，无 ADTS）
+        self._a_samples = []    # AAC 样本 (暂存文件偏移, 字节数)
+        if spool_dir is not None:
+            Path(spool_dir).mkdir(parents=True, exist_ok=True)
+        self._spool = tempfile.TemporaryFile(mode="w+b", dir=spool_dir)
         self._finalized = False
+
+    def _store_sample(self, data: bytes):
+        """将压缩样本追加到临时文件，仅在内存保存位置与长度。"""
+        if self._spool is None or self._finalized:
+            raise MuxError("muxer 已关闭")
+        offset = self._spool.seek(0, os.SEEK_END)
+        try:
+            written = self._spool.write(data)
+            if written != len(data):
+                raise OSError(f"样本暂存不完整：{written}/{len(data)} 字节")
+        except OSError as exc:
+            self._spool.seek(offset)
+            self._spool.truncate()
+            raise MuxError(f"录制暂存空间写入失败：{exc}") from exc
+        return offset, len(data)
+
+    def close(self):
+        """关闭暂存文件；TemporaryFile 在 Windows 上随关闭自动删除。"""
+        spool, self._spool = self._spool, None
+        if spool is not None:
+            try:
+                spool.close()
+            except OSError:
+                pass
 
     # ---------- 输入 ----------
 
@@ -155,7 +185,7 @@ class H264Mp4Muxer:
         if not nals:
             return
         self._pts.append(int(pts_us))
-        self._samples.append(_avcc_from_sample(nals))
+        self._samples.append(self._store_sample(_avcc_from_sample(nals)))
         if key is None:
             key = any((nal[0] & 0x1F) == 5 for nal in nals)
         if key:
@@ -166,7 +196,7 @@ class H264Mp4Muxer:
         if not data:
             return
         self._a_pts.append(int(pts_us))
-        self._a_samples.append(bytes(data))
+        self._a_samples.append(self._store_sample(bytes(data)))
 
     @property
     def audio_ready(self):
@@ -230,6 +260,15 @@ class H264Mp4Muxer:
         payload += b"".join(struct.pack(">II", c, d) for c, d in entries)
         return _full(b"stts", 0, 0, payload)
 
+    @staticmethod
+    def _chunk_offsets(offsets):
+        """选用 stco 或 co64，按 ISO BMFF 表示 32/64 位样本偏移。"""
+        if any(o > 0xFFFFFFFF for o in offsets):
+            return _full(b"co64", 0, 0, struct.pack(">I", len(offsets))
+                         + b"".join(struct.pack(">Q", o) for o in offsets))
+        return _full(b"stco", 0, 0, struct.pack(">I", len(offsets))
+                     + b"".join(struct.pack(">I", o) for o in offsets))
+
     def _video_trak(self, first_chunk_off):
         n = len(self._samples)
         deltas = [0] * n
@@ -261,22 +300,20 @@ class H264Mp4Muxer:
         # overread、样本定位全错、0 帧可读（「录像打不开」的第二个根因）。
         stsc = _full(b"stsc", 0, 0, struct.pack(">IIII", 1, 1, 1, 1))
         stsz = _full(b"stsz", 0, 0, struct.pack(">II", 0, n)
-                     + b"".join(struct.pack(">I", len(s)) for s in self._samples))
-        offsets = []
-        off = first_chunk_off
-        for s in self._samples:
-            offsets.append(off)
-            off += len(s)
-        stco = _full(b"stco", 0, 0, struct.pack(">I", n)
-                     + b"".join(struct.pack(">I", o) for o in offsets))
-        stbl = _box(b"stbl", stsd + self._stts_bytes(deltas) + stss + stsc + stsz + stco)
+                     + b"".join(struct.pack(">I", size) for _off, size in self._samples))
+        offsets = [first_chunk_off + off for off, _size in self._samples]
+        chunk_offsets = self._chunk_offsets(offsets)
+        stbl = _box(b"stbl", stsd + self._stts_bytes(deltas) + stss + stsc + stsz
+                    + chunk_offsets)
 
         vmhd = _full(b"vmhd", 0, 1, struct.pack(">HHH", 0, 0, 0))
         dref = _full(b"dref", 0, 0, struct.pack(">I", 1) + _full(b"url ", 0, 1, b""))
         dinf = _box(b"dinf", dref)
         hdlr = _full(b"hdlr", 0, 0, struct.pack(">I", 0) + b"vide"
                      + b"\x00" * 12 + b"VideoHandler\x00")
-        mdhd = _full(b"mdhd", 0, 0, struct.pack(">IIII", 0, 0, 1000000, total_us)
+        # v1 的 creation/modification/duration 使用 64 位，避免 1 MHz 时间轴
+        # 在约 71 分钟处溢出（长时间录屏仍可正常封装）。
+        mdhd = _full(b"mdhd", 1, 0, struct.pack(">QQIQ", 0, 0, 1000000, total_us)
                      + struct.pack(">HH", 0x55C4, 0))
         minf = _box(b"minf", vmhd + dinf + stbl)
 
@@ -310,15 +347,11 @@ class H264Mp4Muxer:
 
         stsc = _full(b"stsc", 0, 0, struct.pack(">IIII", 1, 1, 1, 1))
         stsz = _full(b"stsz", 0, 0, struct.pack(">II", 0, n)
-                     + b"".join(struct.pack(">I", len(s)) for s in self._a_samples))
-        offsets = []
-        off = first_chunk_off
-        for s in self._a_samples:
-            offsets.append(off)
-            off += len(s)
-        stco = _full(b"stco", 0, 0, struct.pack(">I", n)
-                     + b"".join(struct.pack(">I", o) for o in offsets))
-        stbl = _box(b"stbl", stsd + self._stts_bytes(deltas) + stsc + stsz + stco)
+                     + b"".join(struct.pack(">I", size) for _off, size in self._a_samples))
+        offsets = [first_chunk_off + off for off, _size in self._a_samples]
+        chunk_offsets = self._chunk_offsets(offsets)
+        stbl = _box(b"stbl", stsd + self._stts_bytes(deltas) + stsc + stsz
+                    + chunk_offsets)
 
         smhd = _full(b"smhd", 0, 0, struct.pack(">HH", 0, 0))
         dref = _full(b"dref", 0, 0, struct.pack(">I", 1) + _full(b"url ", 0, 1, b""))
@@ -326,7 +359,7 @@ class H264Mp4Muxer:
         hdlr = _full(b"hdlr", 0, 0, struct.pack(">I", 0) + b"soun"
                      + b"\x00" * 12 + b"SoundHandler\x00")
         media_us = sum(deltas) * 1_000_000 // freq
-        mdhd = _full(b"mdhd", 0, 0, struct.pack(">IIII", 0, 0, freq, sum(deltas))
+        mdhd = _full(b"mdhd", 1, 0, struct.pack(">QQIQ", 0, 0, freq, sum(deltas))
                      + struct.pack(">HH", 0x55C4, 0))
         minf = _box(b"minf", smhd + dinf + stbl)
 
@@ -349,15 +382,30 @@ class H264Mp4Muxer:
         with_audio = self.audio_ready
 
         ftyp = _box(b"ftyp", b"isom" + struct.pack(">I", 512) + b"isom" + b"iso2" + b"avc1")
-        video_off = len(ftyp) + 8
-        video_trak, video_ms = self._video_trak(video_off)
-        video_bytes = sum(len(s) for s in self._samples)
+        spool = self._spool
+        if spool is None:
+            raise MuxError("暂存文件已关闭")
+        video_bytes = sum(size for _off, size in self._samples)
+        audio_bytes = (sum(size for _off, size in self._a_samples)
+                       if with_audio else 0)
+        mdat_payload = video_bytes + audio_bytes
+        spool.seek(0, os.SEEK_END)
+        spool_size = spool.tell()
+        if spool_size != mdat_payload:
+            raise MuxError(
+                f"暂存流与样本索引长度不一致：{spool_size}/{mdat_payload} 字节")
+        if mdat_payload > 0xFFFFFFFF - 16:
+            mdat_header = struct.pack(">I4sQ", 1, b"mdat", 16 + mdat_payload)
+        else:
+            mdat_header = struct.pack(">I4s", 8 + mdat_payload, b"mdat")
+        media_data_off = len(ftyp) + len(mdat_header)
+
+        video_trak, video_ms = self._video_trak(media_data_off)
 
         traks = [video_trak]
         total_ms = video_ms
         if with_audio:
-            audio_off = video_off + video_bytes
-            audio_trak, audio_ms = self._audio_trak(audio_off)
+            audio_trak, audio_ms = self._audio_trak(media_data_off)
             traks.append(audio_trak)
             total_ms = max(total_ms, audio_ms)
         next_track = 3 if with_audio else 2
@@ -373,19 +421,29 @@ class H264Mp4Muxer:
                      + b"\x00" * 24 + struct.pack(">I", next_track))
         moov = _box(b"moov", mvhd + b"".join(traks))
 
-        mdat_payload = video_bytes
-        if with_audio:
-            mdat_payload += sum(len(s) for s in self._a_samples)
-
         out = Path(out_path)
-        with open(out, "wb") as f:
-            f.write(ftyp)
-            f.write(struct.pack(">I", 8 + mdat_payload) + b"mdat")
-            for s in self._samples:
-                f.write(s)
-            if with_audio:
-                for s in self._a_samples:
-                    f.write(s)
-            f.write(moov)
-        self._finalized = True
-        return out
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                    mode="w+b", prefix=out.name + ".", suffix=".partial",
+                    dir=str(out.parent), delete=False) as f:
+                tmp_path = Path(f.name)
+                f.write(ftyp)
+                f.write(mdat_header)
+                spool.seek(0)
+                shutil.copyfileobj(spool, f, length=1024 * 1024)
+                f.write(moov)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, out)
+            tmp_path = None
+            self._finalized = True
+            return out
+        finally:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            self.close()
