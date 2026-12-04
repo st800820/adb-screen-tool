@@ -66,7 +66,7 @@ except Exception:  # pragma: no cover
 
 
 APP_NAME = "ADB Screen Tool"
-APP_VERSION = "1.14.0"
+APP_VERSION = "1.14.1"
 APP_AUTHOR = "涛声依旧"
 APP_EMAIL = "st800820@gmail.com"
 APP_REPO = "https://github.com/st800820/adb-screen-tool"
@@ -157,7 +157,7 @@ class Config:
         "rec_format": "mp4",
         "rec_dir": "",
         "rec_name_tpl": "yyyyMMddHHmmss",
-        "rec_size": "0",           # 0 = 设备原始分辨率
+        "rec_size": "800",         # 长边 800：弱设备（盒子）流畅默认；0 = 原始分辨率
         "rec_bitrate": 8,          # Mbps
         "rec_duration": 60,        # 秒，0 = 手动停止
         "rec_delay": 0,            # 延迟启动秒数
@@ -213,8 +213,28 @@ class Config:
                 for k, v in raw.items():
                     if k in self.DEFAULTS:
                         self.data[k] = v
+                self._migrate_legacy()
         except Exception:
             pass
+
+    def _migrate_legacy(self):
+        """老配置一次性迁移（v1.14.1）。
+
+        v1.13.x 时期写入的 `rec_engine: "screenrecord"` 会一直保留到新版，
+        使「scrcpy + 平滑补帧」的录屏卡顿修复对老用户完全不生效（真实反馈踩坑）。
+        screenrecord 在弱设备上帧率骤降+秒级空洞，属不可用引擎，故强制迁移；
+        原始分辨率（rec_size=0）在弱盒子上编码器欠载，一并迁到长边 800。
+        两项在录制页均可手动改回。
+        """
+        changed = False
+        if self.data.get("rec_engine") == "screenrecord":
+            self.data["rec_engine"] = "scrcpy"
+            changed = True
+        if self.data.get("rec_size") in ("0", "", None):
+            self.data["rec_size"] = "800"
+            changed = True
+        if changed:
+            self.save()
 
     def save(self):
         try:
@@ -2016,6 +2036,10 @@ class RecordPage(BasePage):
             "仅 scrcpy 引擎生效；不影响音画同步（音频轨原样保留）。")
         self.chk_smooth.toggled.connect(lambda _: self._persist_rec_cfg())
         _lay.addWidget(self.chk_smooth)
+        self.audio_hint = QLabel("")
+        self.audio_hint.setObjectName("Hint")
+        self.audio_hint.setWordWrap(True)
+        _lay.addWidget(self.audio_hint)
 
         _lay.addWidget(hline())
 
@@ -2364,6 +2388,47 @@ class RecordPage(BasePage):
             pass
 
     # ---------------- 调度 ----------------
+    def showEvent(self, e):
+        super().showEvent(e)
+        if getattr(self.main, "connected", False):
+            self.update_audio_support()
+
+    def update_audio_support(self):
+        """按设备 Android 版本提示音频录制可用性。
+
+        scrcpy 官方限制：音频捕获 API 仅 Android 11+（API 30+）提供；
+        旧设备（Android 6~10 的电视盒子）录不到内部声音是系统级限制，
+        非软件缺陷——提前明示，避免「录完发现没声音」的困惑。
+        """
+        adb = self.adb
+
+        def job():
+            out = adb.shell("getprop ro.build.version.sdk", timeout=15)
+            line = out.strip().splitlines()[-1] if out.strip() else ""
+            digits = "".join(ch for ch in line if ch.isdigit())
+            return int(digits) if digits else None
+
+        def done(sdk):
+            if sdk is None:
+                self.audio_hint.setText("")
+                return
+            if sdk < 30:
+                self.chk_audio.setChecked(False)
+                self.chk_audio.setEnabled(False)
+                self.audio_hint.setText(
+                    f"⚠ 当前设备 API {sdk}（低于 Android 11）：系统不提供内部音频"
+                    "捕获接口，无法录制内部声音（scrcpy 官方同样受限）。"
+                    "引擎仍可用「平滑补帧」保证画面流畅。")
+            else:
+                self.chk_audio.setEnabled(True)
+                self.audio_hint.setText(
+                    f"当前设备 API {sdk}：支持录制内部音频。")
+
+        def fail(_e):
+            self.audio_hint.setText("")
+
+        self.worker(job, on_done=done, on_fail=fail)
+
     def start_recording(self):
         if self._proc is not None:
             self.main.banner.show_msg("已有录制任务在进行中", "err", 4000)
@@ -2511,6 +2576,16 @@ class RecordPage(BasePage):
         def prep_done(res):
             caps, use_ext, note = res
             self.main.set_busy(False)
+            engine = self.engine_combo.currentData() or "screenrecord"
+            smooth = "开" if (engine == "scrcpy"
+                              and self.chk_smooth.isChecked()) else "关"
+            audio = ("录内部音频" if (engine == "scrcpy"
+                                      and self.chk_audio.isChecked())
+                     else "无声")
+            self.main.banner.show_msg(
+                f"录制中：引擎 {engine} · 平滑补帧 {smooth} · {audio}"
+                + ("（选中画面为动态内容时帧率更佳）" if engine == "scrcpy" else ""),
+                "busy", 0)
             if note:
                 self.main.banner.show_msg(note, "info", 7000)
             self._caps = caps
@@ -8999,9 +9074,13 @@ def key_icon(kind: str, color: str = "#2563EB") -> QIcon:
             p.drawArc(QRectF(9.5, 5.5, 6, 7), -60 * 16, 120 * 16)
             p.drawArc(QRectF(11, 7, 4, 4), -60 * 16, 120 * 16)
     elif kind == "power":
-        # 标准 ⏻：顶部 90° 缺口圆弧 + 中央竖线（粗一点，16px 下清晰）
-        p.drawArc(QRectF(3.5, 3.5, 11, 11), 45 * 16, 270 * 16)
-        p.drawLine(QPointF(9, 1.8), QPointF(9, 9))
+        # 标准 ⏻：顶部缺口圆环 + 竖线矩形填充（细线在 16px 缩放下会消失，
+        # 必须用 2.4 宽弧线 + fillRect 竖线，实测图标才完整可辨）
+        c = QColor(color)
+        p.setPen(QPen(c, 2.4))
+        p.drawArc(QRectF(4, 5.5, 10, 10), 115 * 16, 310 * 16)
+        p.setPen(Qt.NoPen)
+        p.fillRect(QRectF(7.9, 1.5, 2.2, 7), c)
     elif kind == "settings":
         p.drawEllipse(QPointF(9, 9), 3, 3)
         for ang in range(0, 360, 60):

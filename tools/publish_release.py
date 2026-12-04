@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""发布 ADB Screen Tool v1.14.0 到 GitHub（走 REST API，绕开 git 传输层被代理阻断的问题）。
+"""发布 ADB Screen Tool v1.14.1 到 GitHub（走 REST API，绕开 git 传输层被代理阻断的问题）。
 
 流程：
   1. 从本地 Git 凭据管理器取出 github.com 的 PAT（只在内存中出现，不落盘、不入 argv）
@@ -20,7 +20,7 @@ import urllib.request
 
 OWNER = "st800820"
 REPO = "adb-screen-tool"
-TAG = "v1.14.0"
+TAG = "v1.14.1"
 API = f"https://api.github.com/repos/{OWNER}/{REPO}"
 UPLOAD = f"https://uploads.github.com/repos/{OWNER}/{REPO}/releases"
 
@@ -29,7 +29,9 @@ REPO_WORK = os.environ.get("PUBLISH_WORK", r"E:\workboddy工作空间\.cache\adb
 # 故 exe 路径独立可配，默认指向真实项目目录
 PROJECT = os.environ.get("PUBLISH_PROJECT",
                          r"E:\workboddy工作空间\7.运行项目\ADB截屏")
-EXE = os.path.join(PROJECT, "output", "ADB_Screen_Tool.exe")
+EXE = os.environ.get(
+    "PUBLISH_EXE",
+    os.path.join(PROJECT, "output", "ADB_Screen_Tool.exe"))
 
 # 相对路径 → 模式（100644 文本 / 100755 脚本）
 FILES = {
@@ -69,49 +71,39 @@ FILES = {
 # v1.5.0 的旧英文名截图已在首次发版时移除，故此处必须保持为空。
 DELETES = ()
 
-RELEASE_BODY = """## v1.14.0
+RELEASE_BODY = """## v1.14.1
 
-**对标开心电视助手第二批：7 项新功能落地**；本版为功能大版本。
+**录屏「仍卡顿 / 无声音」根因修复 + 电源图标修复**；v1.14.0 的紧急补丁版。
 
-### 新功能
+### 录屏卡顿（主根因：配置迁移缺失）
 
-- **触控镜像（鼠标直控设备）**：远程控制页新增「触控镜像」入口——截屏轮询实时画面
-  （约 0.8s/帧）+ 内嵌 scrcpy 2.4 控制通道注入（点击/拖拽/滑动，低延迟）；
-  scrcpy 通道不可用时自动回退 `adb input tap/swipe`。新增 `src/scrcpy_touch.py`
-  （control-only 会话，无视频流、带宽占用极低）。
-- **深色模式**：设置页一键切换、立即生效并持久化；全局 QSS 单遍映射
-  （含卡片/表格/输入框/导航/状态栏），趋势图等自绘图元同步换色。
-- **多设备并行监控**：设备列表对话框新增「并行监控」——所有在线设备每 2.5 秒
-  并行刷新 CPU/内存/温度/上下行（每台设备独立线程采样，状态按 serial 隔离）。
-- **广告与预装清理**：应用管理页新增入口——内置 28 项常见广告/预装包名清单，
-  扫描命中后勾选批量「停用（可完全恢复）/ 卸载（--user 0，可恢复）/ 恢复」。
-- **性能悬浮小窗**：性能监控页新增「悬浮窗」——置顶无边框小窗实时显示
-  CPU/内存/温度/上下行，可拖动、记忆位置。
-- **eMMC 存储健康检测（需 root）**：诊断采集页新增——容量 / CID / 厂商 / 出厂日期 /
-  pre_eol 寿命状态 / 已用寿命百分比；兼容标准 mmc_host 布局与老内核
-  /sys/block/mmcblk*/device 布局（life_time 成对与 lifetime_a/b 分离两种节点）。
-- **固件备份（需 root）**：诊断采集页新增——扫描 by-name 分区表（含大小），
-  勾选分区 dd 只读导出并拉回本地 `firmware_backup/<serial>/`，完成后自动清理设备端临时文件。
+- v1.14.0 虽把录制引擎默认改为 scrcpy + 平滑补帧，但**老用户配置里保留的
+  `rec_engine: "screenrecord"` 原样生效**，修复根本没被走到——本版自动迁移：
+  旧配置的 screenrecord 引擎 → scrcpy；原始分辨率 → 长边 800（弱设备流畅）。
+  两项在录制页均可手动改回。
+- 启动录制时横幅明确显示当前链路：「引擎 scrcpy · 平滑补帧 开/关 · 录内部音频/无声」。
 
-### 录屏卡顿根治（v1.13.x 批次正式转正）
+### 无声音（平台硬限制，提前明示）
 
-- scrcpy 引擎默认开启，停止时自动执行「空洞填充 + 恒定帧率重采样」（平滑补帧），
-  弱设备实测从 5.3fps/1.74s 空洞修复为 27fps/全恒定。
-- 新增「长边 800（弱设备流畅推荐）」分辨率档与分引擎质量建议。
+- scrcpy 官方限制：**内部音频捕获仅 Android 11+（API 30+）提供**。
+  Android 6~10 的电视盒子（含本工具目标设备）录不到内部声音是系统级限制，
+  任何工具（含 scrcpy 官方、开心电视助手）均无解。
+- 本版在录制页按连接设备实时检测：低于 Android 11 时禁用音频复选框并
+  明确提示原因；Android 11+ 显示「支持录制内部音频」。
 
-### 界面延续 v1.13.x 批次
+### 电源图标
 
-- 性能页四环仪表与下行/上行/温度三卡合并一行；CardTitle 全局蓝色+左竖条；
-  快捷操作宫格（含新增「触控镜像」入口，共 9 格）；遥控器电源/休眠图标重画、
-  「息屏」改「休眠」、方向键触屏滑动联动；侧栏收窄 208→176。
+- 16px 下细竖线被缩放吞掉只剩 C 形弧（三次反馈的真实根因）——改用
+  2.4 宽弧线 + 矩形填充竖线，现为标准 ⏻ 符号。
+
+### 其他
+
+- 新装默认录制分辨率改为「长边 800」（弱设备流畅推荐，可改回）。
+- 临时文件清理：删除约 250MB 测试录像/截图/打包中间产物。
 
 ### 验证
 
-- 离屏+真机回归 9/9 通过：浅色 10 页渲染、深色切换、广告清理/并行监控/悬浮窗/触控镜像
-  （盒子 1920×1080 画面 + 触控会话）。
-- eMMC 健康 / 分区扫描 / dd 备份真机通过（Android 6 root 盒子：Samsung AJNB4R 14.6GB、
-  18 分区、dtb 1MB 备份校验魔数 d00dfeed 正确）。
-- 多设备并行差分采样：3 台设备两轮 CPU/网速全部有效。
+- 配置迁移单测、离屏回归 9/9、A6 盒子（API 23）音频提示与禁用、图标渲染目检均通过。
 - 产物约 28 MB。
 
 > 本软件仅用于自有设备的运维与调试；使用者需自行确保操作符合所在组织的合规要求。
@@ -190,7 +182,7 @@ def main() -> None:
     # 3) 建树 + 提交
     _, tree = api("POST", f"{API}/git/trees", {"base_tree": base_tree, "tree": entries})
     _, new_commit = api("POST", f"{API}/git/commits", {
-        "message": "feat(v1.14.0): 触控镜像（scrcpy 鼠标直控）+ 深色模式 + 多设备并行监控 + 广告预装清理 + 性能悬浮小窗 + eMMC 存储健康检测 + 固件分区备份（均对标开心电视助手）",
+        "message": "fix(v1.14.1): 老配置录屏引擎自动迁移（screenrecord→scrcpy+长边800，卡顿修复生效）+ 音频支持按 Android 版本明示（<11 禁用并提示）+ 电源图标 16px 细线丢失修复",
         "tree": tree["sha"],
         "parents": [base_sha],
     })
