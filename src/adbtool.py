@@ -64,7 +64,7 @@ except Exception:  # pragma: no cover
 
 
 APP_NAME = "ADB Screen Tool"
-APP_VERSION = "1.10.0"
+APP_VERSION = "1.11.0"
 APP_AUTHOR = "涛声依旧"
 APP_EMAIL = "st800820@gmail.com"
 APP_REPO = "https://github.com/st800820/adb-screen-tool"
@@ -3141,6 +3141,9 @@ class AppPage(BasePage):
         # 首次显示时才拿得到真实视口宽度，据此再压一次列宽
         if self.pkg_table.rowCount():
             QTimer.singleShot(0, self._fit_columns)
+        # 进入页面即自动加载已安装列表（无需再点刷新）
+        if getattr(self.main, "connected", False) and not getattr(self, "_loading", False):
+            QTimer.singleShot(120, self.refresh_list)
 
     # --- 工具 ---
     def log(self, text):
@@ -3831,8 +3834,7 @@ class FilePanel(BasePage):
 # ---------------------------------------------------------------- 设备信息页
 
 INFO_FIELDS = [
-    ("设备型号", ["ro.product.model", "ro.product.brand"]),
-    ("设备名称", ["ro.product.device"]),
+    ("设备型号 / 名称", ["ro.product.model", "ro.product.device"]),
     ("制造商", ["ro.product.manufacturer", "ro.product.brand"]),
     ("Android 版本", ["ro.build.version.release"]),
     ("SDK 版本", ["ro.build.version.sdk"]),
@@ -4853,11 +4855,11 @@ class ScanPage(BasePage):
         self._row_buttons = {}      # 行号 -> (按钮, 目标 serial)
 
     def _default_prefix(self):
-        """默认网段前缀：取顶部 IP 的前三段，缺省补 1。"""
+        """默认网段前缀：只预填前两段，第三段留空由用户填写。"""
         ip = self.main.ip_input.value()
         parts = [p for p in ip.split(".") if p] if ip else []
-        parts = (parts + list(DEFAULT_IP_PREFIX))[:3]
-        while len(parts) < 3:
+        parts = (parts + list(DEFAULT_IP_PREFIX))[:2]
+        while len(parts) < 2:
             parts.append("1")
         return ".".join(parts)
 
@@ -5195,6 +5197,11 @@ class PerfPage(BasePage):
         self._net_prev = None
         self.cpu_sampler = CpuSampler()
         self.last_cpu = 0.0
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if getattr(self.main, "connected", False) and not self.running:
+            QTimer.singleShot(120, self.toggle)
 
     def toggle(self):
         self.running = not self.running
@@ -5544,73 +5551,57 @@ class ControlPage(BasePage):
         llay.setSpacing(10)
 
         remote = Card("遥控器")
-        combo = QHBoxLayout()
-        combo.setSpacing(8)
+        remote.add(self._hint("方向键长按连发 · 中心确定键；频道与上下键功能相同，已合并"))
 
-        def key_col(items):
-            col = QVBoxLayout()
-            col.setSpacing(6)
-            for text, code in items:
-                b = QPushButton(text)
-                b.setObjectName("SoftButton")
-                b.setMinimumHeight(24)
-                b.setCursor(Qt.PointingHandCursor)
-                b.setToolTip(text)
-                b.clicked.connect(lambda _=False, c=code: self.key(c))
-                col.addWidget(b)
-            return col
-
-        combo.addLayout(key_col((("返回", "BACK"), ("主页", "HOME"), ("菜单", "MENU"),
-                                 ("最近", "APP_SWITCH"), ("信息", "INFO"),
-                                 ("播放/暂停", "MEDIA_PLAY_PAUSE"))), 1)
-        pad_box = QVBoxLayout()
-        self.pad = RoundRemote()
-        self.pad.setFixedSize(140, 140)
-        self.pad.setToolTip("方向键长按连发 · 中心 OK 确认")
-        self.pad.key_pressed.connect(lambda c: self.key(c, quiet=True))
-        pad_box.addWidget(self.pad, 0, Qt.AlignCenter)
-        combo.addLayout(pad_box)
-        combo.addLayout(key_col((("音量 −", "VOLUME_DOWN"), ("音量 +", "VOLUME_UP"),
-                                 ("静音", "VOLUME_MUTE"), ("电源", "POWER"),
-                                 ("快退", "MEDIA_REWIND"), ("快进", "MEDIA_FAST_FORWARD"))), 1)
-        remote.add_layout(combo)
-
-        # 底部一行：频道键与维护动作（维护动作收进「更多」菜单，省一行高度）
-        chrow = QHBoxLayout()
-        chrow.setSpacing(6)
-        for text, code in (("频道 − / 上一", "CHANNEL_DOWN"), ("频道 + / 下一", "CHANNEL_UP")):
+        def mk_button(text, kind, handler, danger=False):
             b = QPushButton(text)
-            b.setObjectName("GhostButton")
-            b.setMinimumHeight(26)
-            b.clicked.connect(lambda _=False, c=code: self.key(c))
-            chrow.addWidget(b)
-        clean = QPushButton("清理后台")
-        clean.setObjectName("SoftButton")
-        clean.setMinimumHeight(26)
-        clean.setToolTip("对所有第三方应用执行 am force-stop（跳过当前前台），并对比清理前后可用内存")
-        clean.clicked.connect(self.quick_clean_background)
-        chrow.addWidget(clean)
-        more = QPushButton("更多 ▾")
-        more.setObjectName("GhostButton")
-        more.setMinimumHeight(26)
-        menu = QMenu(more)
-        menu.addAction("清理缓存（pm trim-caches）", self.quick_trim_caches)
-        menu.addAction("唤醒屏幕", lambda: self.key("KEYCODE_WAKEUP"))
-        menu.addAction("息屏", lambda: self.key("KEYCODE_SLEEP"))
-        menu.addAction("回到桌面", lambda: self.key("HOME"))
-        menu.addAction("静音", self.quick_mute)
-        menu.addAction("打开设置", self.quick_open_settings)
-        menu.addAction("查看当前前台", self.quick_show_activity)
-        more.setMenu(menu)
-        chrow.addWidget(more)
-        remote.add_layout(chrow)
+            b.setObjectName("DangerButton" if danger else "SoftButton")
+            b.setMinimumHeight(28)
+            b.setIcon(key_icon(kind, "#B91C1C" if danger else "#2563EB"))
+            b.setIconSize(QSize(16, 16))
+            b.setLayoutDirection(Qt.RightToLeft)   # 图标显示在文字右侧
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(handler)
+            return b
 
-        self.quick_status = QLabel("清理后台/缓存、唤醒息屏等维护动作已并入本卡")
+        rows = (
+            (("上", "up", lambda: self.key("DPAD_UP")),
+             ("下", "down", lambda: self.key("DPAD_DOWN")),
+             ("左", "left", lambda: self.key("DPAD_LEFT")),
+             ("右", "right", lambda: self.key("DPAD_RIGHT"))),
+            (("确定", "ok", lambda: self.key("ENTER")),
+             ("返回", "back", lambda: self.key("BACK")),
+             ("主页", "home", lambda: self.key("HOME")),
+             ("菜单", "menu", lambda: self.key("MENU"))),
+            (("音量 −", "voldown", lambda: self.key("VOLUME_DOWN")),
+             ("音量 +", "volup", lambda: self.key("VOLUME_UP")),
+             ("静音", "mute", lambda: self.key("VOLUME_MUTE")),
+             ("电源", "power", lambda: self.key("POWER"))),
+            (("播放/暂停", "playpause", lambda: self.key("MEDIA_PLAY_PAUSE")),
+             ("快退", "rew", lambda: self.key("MEDIA_REWIND")),
+             ("快进", "ff", lambda: self.key("MEDIA_FAST_FORWARD")),
+             ("信息", "info", lambda: self.key("INFO"))),
+            (("最近任务", "recent", lambda: self.key("APP_SWITCH")),
+             ("回桌面", "home", lambda: self.key("HOME")),
+             ("打开设置", "settings", self.quick_open_settings),
+             ("看前台", "eye", self.quick_show_activity)),
+            (("清理后台", "clean", self.quick_clean_background),
+             ("清理缓存", "cache", self.quick_trim_caches),
+             ("唤醒", "wake", lambda: self.key("KEYCODE_WAKEUP")),
+             ("息屏", "sleep", lambda: self.key("KEYCODE_SLEEP"))),
+        )
+        for row in rows:
+            rl = QHBoxLayout()
+            rl.setSpacing(6)
+            for text, kind, handler in row:
+                rl.addWidget(mk_button(text, kind, handler))
+            remote.add_layout(rl)
+
+        self.quick_status = QLabel("")
         self.quick_status.setObjectName("Hint")
         self.quick_status.setWordWrap(True)
         self.quick_status.setVisible(False)
         remote.add(self.quick_status)
-
         llay.addWidget(remote)
 
         # ---- 文本推送（遥控与文件传输之间）----
@@ -5665,13 +5656,8 @@ class ControlPage(BasePage):
         fg_top.addWidget(self.btn_fg)
         apps_card.add_layout(fg_top)
 
-        act_row = QHBoxLayout()
-        act_row.addWidget(self._field_label("Activity"))
         self.fg_act = QLabel("—")
-        self.fg_act.setObjectName("Hint")
-        self.fg_act.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        act_row.addWidget(self.fg_act, 1)
-        apps_card.add_layout(act_row)
+        self.fg_act.setVisible(False)
 
         fg_btns = QHBoxLayout()
         for text, fn, danger in (("结束进程", self.stop_foreground, False),
@@ -5703,7 +5689,8 @@ class ControlPage(BasePage):
         self.app_table.verticalHeader().setDefaultSectionSize(30)
         self.app_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.app_table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.app_table.setMinimumHeight(132)
+        self.app_table.setMinimumHeight(84)
+        self.app_table.setMaximumHeight(118)
         self.app_table.setSortingEnabled(True)
         self.app_table.horizontalHeader().setSectionsClickable(True)
         self.app_table.cellDoubleClicked.connect(lambda *_: self.launch_selected_app())
@@ -5722,7 +5709,7 @@ class ControlPage(BasePage):
 
         # ---- 应用启动预设 ----
         preset = Card("应用启动预设")
-        preset.add(self._hint("勾选「随连接启动」：每次连上设备自动拉起该应用。"))
+        self.preset_table_tip = "勾选「随连接启动」：每次连上设备自动拉起该应用。"
         self.preset_table = QTableWidget(0, 3)
         self.preset_table.setHorizontalHeaderLabels(["名称", "包名", "随连接启动"])
         ph = self.preset_table.horizontalHeader()
@@ -5736,7 +5723,8 @@ class ControlPage(BasePage):
         self.preset_table.verticalHeader().setDefaultSectionSize(30)
         self.preset_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.preset_table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.preset_table.setMinimumHeight(84)
+        self.preset_table.setMinimumHeight(52)
+        self.preset_table.setMaximumHeight(96)
         self.preset_table.itemChanged.connect(self._preset_checked)
         self.preset_table.cellDoubleClicked.connect(lambda *_: self.launch_preset())
         preset.add(self.preset_table)
@@ -5746,6 +5734,7 @@ class ControlPage(BasePage):
                                ("删除", self.remove_preset, "GhostButton")):
             b = QPushButton(text)
             b.setObjectName(kind)
+            b.setMinimumHeight(24)
             b.clicked.connect(fn)
             prow.addWidget(b)
         prow.addStretch(1)
@@ -5753,11 +5742,11 @@ class ControlPage(BasePage):
         preset_wrap = QWidget()
         pcol = QVBoxLayout(preset_wrap)
         pcol.setContentsMargins(0, 0, 0, 0)
-        pcol.addWidget(preset)
+        pcol.addWidget(preset, 0, Qt.AlignTop)
 
         # ---- 按键宏 ----
         macro = Card("按键宏")
-        macro.add(self._hint("录制遥控器按键（含间隔），保存后可原节奏回放。"))
+        self.macro_tip = "点「开始录制」，在遥控器上按键，再「停止并保存」；之后可原节奏回放。"
         self.macro_table = QTableWidget(0, 2)
         self.macro_table.setHorizontalHeaderLabels(["名称", "步数"])
         mh = self.macro_table.horizontalHeader()
@@ -5769,7 +5758,8 @@ class ControlPage(BasePage):
         self.macro_table.verticalHeader().setDefaultSectionSize(28)
         self.macro_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.macro_table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.macro_table.setMinimumHeight(76)
+        self.macro_table.setMinimumHeight(52)
+        self.macro_table.setMaximumHeight(96)
         self.macro_table.cellDoubleClicked.connect(lambda *_: self.play_macro())
         macro.add(self.macro_table)
         mrow = QHBoxLayout()
@@ -5782,17 +5772,14 @@ class ControlPage(BasePage):
         self.btn_macro_save.clicked.connect(self.stop_macro)
         mrow.addWidget(self.btn_macro_rec)
         mrow.addWidget(self.btn_macro_save)
-        mrow.addStretch(1)
-        macro.add_layout(mrow)
-        mrow2 = QHBoxLayout()
         for text, fn, kind in (("回放", self.play_macro, "SoftButton"),
                                ("删除", self.delete_macro, "GhostButton")):
             b = QPushButton(text)
             b.setObjectName(kind)
+            b.setMinimumHeight(24)
             b.clicked.connect(fn)
-            mrow2.addWidget(b)
-        mrow2.addStretch(1)
-        macro.add_layout(mrow2)
+            mrow.addWidget(b)
+        macro.add_layout(mrow)
         self.macro_status = QLabel("尚未录制")
         self.macro_status.setObjectName("Hint")
         self.macro_status.setWordWrap(True)
@@ -5800,7 +5787,7 @@ class ControlPage(BasePage):
         macro_wrap = QWidget()
         mcol = QVBoxLayout(macro_wrap)
         mcol.setContentsMargins(0, 0, 0, 0)
-        mcol.addWidget(macro)
+        mcol.addWidget(macro, 0, Qt.AlignTop)
         twin = QHBoxLayout()
         twin.setSpacing(14)
         twin.addWidget(preset_wrap, 1)
@@ -5880,6 +5867,7 @@ class ControlPage(BasePage):
             pkg, act = res
             self.fg_pkg.setText(pkg or "未获取")
             self.fg_act.setText(act or "—")
+            self.fg_pkg.setToolTip(f"Activity：{act}" if act else "")
 
         self.worker(job, on_done=done,
                     on_fail=lambda e: (self.btn_fg.setEnabled(True),
@@ -6604,7 +6592,7 @@ class DiagnosticsPage(BasePage):
             return self._model_cache
         try:
             page = self.main.page("设备信息")
-            model = page.fields.get("设备型号")
+            model = page.fields.get("设备型号 / 名称")
             if model and model.text() not in ("", "—"):
                 self._model_cache = model.text()
                 return self._model_cache
@@ -7968,6 +7956,122 @@ class DevicePickerDialog(QDialog):
         self.main.ip_input.port.setValue(self.ip_input.port_value())
         self.main.connect_device()
         self.accept()
+
+
+def key_icon(kind: str, color: str = "#2563EB") -> QIcon:
+    """为遥控器按键绘制 18×18 的线性小图标。
+
+    不用 Unicode 符号：离屏渲染与部分系统字体缺字会导致「豆腐块」，
+    自绘可以保证任何环境下都一致。
+    """
+    pm = QPixmap(36, 36)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.scale(2, 2)                      # 按 18×18 设计，输出 36×36 高清
+    pen = QPen(QColor(color), 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    if kind in ("up", "down", "left", "right"):
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        c = QPointF(9, 9)
+        if kind == "up":
+            tri = [QPointF(9, 3), QPointF(4, 12), QPointF(14, 12)]
+        elif kind == "down":
+            tri = [QPointF(9, 15), QPointF(4, 6), QPointF(14, 6)]
+        elif kind == "left":
+            tri = [QPointF(3, 9), QPointF(12, 4), QPointF(12, 14)]
+        else:
+            tri = [QPointF(15, 9), QPointF(6, 4), QPointF(6, 14)]
+        p.drawPolygon(QPolygonF(tri))
+    elif kind == "ok":
+        p.drawEllipse(QPointF(9, 9), 6, 6)
+        p.drawLine(QPointF(6.5, 9), QPointF(8.4, 11))
+        p.drawLine(QPointF(8.4, 11), QPointF(11.6, 7))
+    elif kind == "back":
+        p.drawLine(QPointF(4, 9), QPointF(13, 9))
+        p.drawLine(QPointF(4, 9), QPointF(7.5, 5.5))
+        p.drawLine(QPointF(4, 9), QPointF(7.5, 12.5))
+    elif kind == "home":
+        p.drawLine(QPointF(3, 9), QPointF(9, 3.5))
+        p.drawLine(QPointF(9, 3.5), QPointF(15, 9))
+        p.drawRect(QRectF(5, 9, 8, 6))
+    elif kind == "menu":
+        for y in (5, 9, 13):
+            p.drawLine(QPointF(4, y), QPointF(14, y))
+    elif kind == "recent":
+        p.drawRect(QRectF(4, 4, 8, 8))
+        p.drawRect(QRectF(6.5, 6.5, 8, 8))
+    elif kind == "info":
+        p.drawEllipse(QPointF(9, 9), 6, 6)
+        p.drawLine(QPointF(9, 8), QPointF(9, 12.5))
+        p.setBrush(QColor(color))
+        p.drawEllipse(QPointF(9, 5.8), 0.9, 0.9)
+    elif kind == "playpause":
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawPolygon(QPolygonF([QPointF(4, 4), QPointF(9, 9), QPointF(4, 14)]))
+        p.setBrush(Qt.NoBrush)
+        p.setPen(pen)
+        p.drawLine(QPointF(11.5, 4), QPointF(11.5, 14))
+        p.drawLine(QPointF(14, 4), QPointF(14, 14))
+    elif kind in ("rew", "ff"):
+        sign = -1 if kind == "rew" else 1
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        for dx in (0, 5):
+            x = 9 + sign * dx
+            tri = ([QPointF(x, 4), QPointF(x + sign * 5, 9), QPointF(x, 14)]
+                   if sign > 0 else
+                   [QPointF(x, 4), QPointF(x - 5, 9), QPointF(x, 14)])
+            p.drawPolygon(QPolygonF(tri))
+    elif kind == "volup" or kind == "voldown" or kind == "mute":
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawPolygon(QPolygonF([QPointF(3, 7), QPointF(6, 7), QPointF(9.5, 4),
+                                 QPointF(9.5, 14), QPointF(6, 11), QPointF(3, 11)]))
+        p.setBrush(Qt.NoBrush)
+        p.setPen(pen)
+        if kind == "voldown":
+            p.drawLine(QPointF(11.5, 9), QPointF(15, 9))
+        elif kind == "mute":
+            p.drawLine(QPointF(11.5, 6.5), QPointF(15, 12.5))
+            p.drawLine(QPointF(15, 6.5), QPointF(11.5, 12.5))
+        else:
+            p.drawArc(QRectF(9.5, 5.5, 6, 7), -60 * 16, 120 * 16)
+            p.drawArc(QRectF(11, 7, 4, 4), -60 * 16, 120 * 16)
+    elif kind == "power":
+        p.drawArc(QRectF(3.5, 3.5, 11, 11), 60 * 16, 240 * 16)
+        p.drawLine(QPointF(9, 3), QPointF(9, 8.5))
+    elif kind == "settings":
+        p.drawEllipse(QPointF(9, 9), 3, 3)
+        for ang in range(0, 360, 60):
+            rad = math.radians(ang)
+            p.drawLine(QPointF(9 + math.cos(rad) * 5, 9 + math.sin(rad) * 5),
+                       QPointF(9 + math.cos(rad) * 7, 9 + math.sin(rad) * 7))
+    elif kind == "eye":
+        p.drawArc(QRectF(3, 5, 12, 8), 0, 180 * 16)
+        p.drawArc(QRectF(3, 5, 12, 8), 180 * 16, 180 * 16)
+        p.drawEllipse(QPointF(9, 9), 1.8, 1.8)
+    elif kind == "clean":
+        p.drawLine(QPointF(4, 5), QPointF(14, 5))
+        p.drawRect(QRectF(5, 5, 8, 10))
+        p.drawLine(QPointF(7, 3), QPointF(11, 3))
+    elif kind == "cache":
+        for y in (5, 9, 13):
+            p.drawLine(QPointF(3.5, y), QPointF(14.5, y))
+    elif kind == "wake":
+        p.drawEllipse(QPointF(9, 9), 3, 3)
+        for ang in range(0, 360, 45):
+            rad = math.radians(ang)
+            p.drawLine(QPointF(9 + math.cos(rad) * 5, 9 + math.sin(rad) * 5),
+                       QPointF(9 + math.cos(rad) * 7, 9 + math.sin(rad) * 7))
+    elif kind == "sleep":
+        p.drawArc(QRectF(3, 3, 12, 12), 60 * 16, 240 * 16)
+        p.drawArc(QRectF(7, 1, 12, 12), 120 * 16, 200 * 16)
+    p.end()
+    return QIcon(pm)
 
 
 def nav_icon(name: str, color: str = "#64748B") -> QIcon:
