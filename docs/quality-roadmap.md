@@ -28,7 +28,7 @@
 
 1. `src/adbtool.py` 约 488 KB，UI、ADB 业务、录制流程和 MP4 解析集中在单一模块，局部改动容易产生跨页回归。
 2. `docs/03_UI设计说明.md` 与 `HANDOFF.md` 前半部保留旧版本布局和状态；README 的核心录制说明仍以 `screenrecord` 为主，与当前默认 scrcpy 引擎不符。
-3. 当前工作目录没有 Git 元数据。便携 MinGit 已在 `.tooling/mingit` 可用；直连 GitHub Git 传输返回连接重置。后续用已授权的 GitHub 连接写分支；发布大文件需要已登录浏览器的 Release 上传流程或恢复可用的本机传输。
+3. 本地 Git 仓库已初始化但当前没有本地提交；便携 MinGit 在 `.tooling/mingit` 可用，直连 GitHub Git 传输曾返回连接重置。本轮已通过已授权的 GitHub 连接推送 `codex/v1.16.0` 分支并创建 Draft PR #2。大文件 Release 仍需确认可用的上传流程。
 4. v1.14.2 的 58,224,073 字节发行文件包含约 81 MB ffmpeg 源文件，源文件增量较大但这是用户已接受的兼容性取舍；本轮先保证资产真实、说明清楚，不以瘦身牺牲录制兼容性。
 
 ## 实施方向与状态
