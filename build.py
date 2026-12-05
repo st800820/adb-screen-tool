@@ -10,7 +10,7 @@
 用法：
   python build.py
 
-产物： output/ADB_Screen_Tool.exe（唯一交付目录，不再另建 dist/ 副本）
+产物： output/ADB_Screen_Tool_v<版本>.exe（已存在时自动使用 _2、_3… 后缀）
 
 体积策略（相对 v1.0 的 39MB）：
   · 排除 26 个未使用的 PySide6 模块（Qml/Quick/3D/多媒体/网络…）
@@ -21,6 +21,7 @@
         要剔除二进制必须走 .spec 文件在 Analysis 之后过滤 binaries。
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,6 +29,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 SRC = ROOT / "src" / "adbtool.py"
+VERSION = re.search(r'^APP_VERSION\s*=\s*"([^"]+)"',
+                    SRC.read_text(encoding="utf-8"), re.M).group(1)
+BINARY_NAME = f"ADB_Screen_Tool_v{VERSION}"
 TOOLS = ROOT / "temp" / "platform-tools"
 # 产物先落到 temp/dist，构建完成后再复制到唯一交付目录 output/
 # 原因：PyInstaller 的 --noconfirm 会**清空** distpath，若直接指向 output/，
@@ -134,7 +138,7 @@ a = Analysis(
     datas=[(str(LOGO), "assets"),
            ({str(ROOT / 'assets' / 'scrcpy-server.jar')!r}, "assets"),
            ({str(ROOT / 'assets' / 'ffmpeg.exe')!r}, "assets")],
-    hiddenimports=["mp4merge", "applabel", "scrcpy_record", "mp4mux",
+    hiddenimports=["mp4merge", "applabel", "app_filter", "scrcpy_record", "mp4mux",
                    "scrcpy_touch"],
     hookspath=[],
     hooksconfig={{}},
@@ -160,7 +164,7 @@ exe = EXE(
     _bin,
     _data,
     [],
-    name="ADB_Screen_Tool",
+    name={BINARY_NAME!r},
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -203,18 +207,23 @@ def main() -> None:
     if rc != 0:
         fail(f"PyInstaller 退出码 {rc}")
 
-    built = DIST / "ADB_Screen_Tool.exe"
+    built = DIST / f"{BINARY_NAME}.exe"
     if not built.exists():
         fail("打包结束但未找到产物")
-    exe = ROOT / "output" / "ADB_Screen_Tool.exe"
+    exe = ROOT / "output" / f"{BINARY_NAME}.exe"
+    suffix = 2
+    while exe.exists():
+        exe = ROOT / "output" / f"{BINARY_NAME}_{suffix}.exe"
+        suffix += 1
     exe.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(built, exe)
     mb = exe.stat().st_size / 1024 / 1024
     print(f"[OK] 产物：{exe}  {mb:.1f} MB")
     if mb > 30:
         print("[!] 体积超过 30MB，检查是否有冗余模块被重新收集")
-    print("[i] 自检：ADB_Screen_Tool.exe --check <ip[:port]|序列号>")
+    print(f"[i] 自检：{exe.name} --check <ip[:port]|序列号>")
 
 
 if __name__ == "__main__":
     main()
+
