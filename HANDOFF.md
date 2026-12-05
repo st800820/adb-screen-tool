@@ -1,30 +1,37 @@
-# HANDOFF —— ADB Screen Tool 当前维护说明
+# HANDOFF — ADB Screen Tool
 
-> 版本：v1.15.0（本地候选版本；发布前需完成构建和设备端录像复核）
-> 仓库：https://github.com/st800820/adb-screen-tool
-> 质量目标：好看、好用、稳定
+> 当前版本：v1.16.0（本地候选构建）  
+> 仓库：https://github.com/st800820/adb-screen-tool  
+> 产品目标：好看、好用、稳定
 
-## 当前产品结构
+## 本轮完成
 
-Windows 单文件 PySide6 桌面工具，包含设备信息、截屏、录屏、应用管理、远程控制、诊断、性能、局域网扫描、设置和关于十个模块。录屏默认使用 scrcpy 内嵌服务，screenrecord 保留为兼容选择；内部音频要求 Android 11+ 且可能受厂商 ROM 限制。
+- `src/mp4mux.py`：平滑补帧后按样本索引重新写入 `mdat`，重算视频与音频样本偏移；逐样本校验 spool 边界，不再错误要求样本引用长度等于暂存文件长度。
+- `src/adbtool.py`：已安装应用增加名称/包名搜索、复选框、全选当前结果和批量卸载确认；每批最多 20 个且排除系统应用。前台 Activity、启动/强停、清除数据和 APK 导出集中到应用管理。
+- 远程控制隐藏重复的“我的应用”卡片，增加设备亮度和屏幕方向快捷设置；应用操作统一放到应用管理页。
+- 录制页提示当前是否静音；内部音频须主动开启并确认。录制历史从输出目录读取并按时间倒序显示。时长输入显示步进箭头并可用滚轮调整。
+- 性能曲线纵轴刻度修正为底部 0、顶部上限；统一沿用简洁白卡片、浅色分隔和蓝色强调样式。
+- `build.py` 从源码读取版本并生成带版本号的单文件；若目标名已存在，会递增 `_2` 等后缀，避免覆盖或打断正在使用的文件。本轮产物为 `output/ADB_Screen_Tool_v1.16.0_2.exe`。
 
-## v1.15.0 本地改进
+## 已验证与未验证
 
-- `src/mp4mux.py`：H.264/AAC 样本写入磁盘临时 spool，时间戳与样本偏移留在内存；MP4 先写同目录临时文件再原子替换；超过 4 GiB 时使用扩展 `mdat` 和 `co64`；`mdhd` 时长字段改为 64 位。
-- `src/scrcpy_record.py`：muxer spool 放在输出目录旁；停止时明确关闭临时样本文件。
-- `src/adbtool.py`：faststart 重封装在后台完成，首次物化 ffmpeg 不阻塞界面；文件整理期间锁定列表，结束后刷新大小并再显示完成状态；优化失败保留原文件并提示。
-- 录制页说明缩短，突出完成时序；应用内个人邮箱替换为 GitHub Issues；README 和截图更新为 scrcpy 当前行为和无设备演示状态。
+- 新增 `tests/test_mp4mux_smoothing.py`，复现旧版 spool/smoothing 冲突并验证修复后的样本字节序列。
+- 新增 `tests/test_app_filter.py`，覆盖包名/显示名大小写不敏感检索与空搜索。
+- `tests/` 5 项回归测试全部通过；`py_compile` 通过；PyInstaller 成功构建 55.5 MB 单文件；打包版 `--render` 离线启动并生成十个页面截图，退出码 0。
+- 没有在手机上启动录像、采集声音或卸载应用；这些功能需由设备使用者在确认权限与操作目标后自行验证。内部音频受 Android 版本和厂商系统限制。
+- 仍待用户用测试手机开启内部音频，播放可公开测试音后实际录制复核；本轮未采集设备声音。
+- 当前工作区 Git 元数据/远端传输状态需要复核；如果无法可靠同步，保留本地源码、文档与版本化 exe。
 
-## 后续路线
+## 发布前后续
 
-1. 设备端复核：手动停止、定时停止、Android 11+ 音频、长录制、拔线/进程异常、磁盘写入不足和 ffmpeg 缺失。
-2. 界面：优先录制页和远程控制页的分组、空状态、操作风险提示及窄窗口/缩放适配，再统一其余八页。
-3. 工程：逐步拆出录制业务与共享 UI 组件；保持一次改动范围可审查，不整体重写。
-4. 文档和发布：保持版本、README、UI 规格、截图、构建产物和 GitHub Release 同步。
+1. 由用户在测试手机上勾选音频、播放可公开测试音并录制一段，验证声音是否进入 MP4。
+2. 检查 GitHub 集成的写入能力；同步前检查改动中没有设备标识或个人路径；发布经设备验证的构建，若不具备安全写入条件则保留本地。
 
-## 本机环境与限制
+## 环境
 
-- 项目内 MinGit：`.tooling/mingit/cmd/git.exe`。
-- 当前工作区 `.git` 元数据只读且 GitHub Git 传输被重置；通过已连接的 GitHub API 写源码分支。不要把 PAT 放进命令行、环境变量、仓库或日志。
-- Windows 单文件构建入口：`python build.py`。需要 `temp/platform-tools/adb.exe`、`AdbWinApi.dll`、`AdbWinUsbApi.dll`，以及 Python 依赖 PySide6-Essentials、PyInstaller、Pillow；构建产物在 `output/ADB_Screen_Tool.exe`。
-- 公布 exe 前核对 SHA-256、版本、文件大小和 Release 资产；设备实测未完成时不得宣称录制全场景通过。
+- 构建入口：`.venv/Scripts/python.exe build.py`
+- 构建依赖：`temp/platform-tools/adb.exe`、`AdbWinApi.dll`、`AdbWinUsbApi.dll`、PySide6、PyInstaller、Pillow。
+- Git 可执行文件（若需要）：`.tooling/mingit/cmd/git.exe`。不要把 GitHub Token 放进命令行、环境变量、源代码或文档。
+- 输出目录：`output/`；构建过程在 `temp/`，避免清理含有用户文件的输出目录。
+- v1.16.0 本轮产物大小：58,235,324 字节；SHA-256：`16fb1651c7ead649f7221adb7d0f8f6ec2bf529baada05082a01f0f04b645bdc`。
+
