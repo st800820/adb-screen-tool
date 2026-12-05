@@ -20,13 +20,13 @@
 - `python -m unittest tests.test_mp4mux_smoothing tests.test_app_filter -v` 本轮复核 5 项回归测试全部通过；PyInstaller 成功构建单文件；打包版 `--render` 离线启动并生成十个页面截图，退出码 0。当前虚拟环境没有 pytest 模块，故使用项目自带的 unittest 入口运行。
 - 没有在手机上启动录像、采集声音或卸载应用；这些功能需由设备使用者在确认权限与操作目标后自行验证。内部音频受 Android 版本和厂商系统限制。
 - 音频配置默认关闭。要录内部声音，录制页须选择 `scrcpy 内嵌` 并勾选“录制内部声音”；`screenrecord` 不支持内部音频。勾选后程序会将 `audio=true` 传给 scrcpy，并在握手/收流失败时报告不可用原因。本轮未在设备上验证，因此无法断言用户上次无声录制的具体原因。
-- 本轮已确认 GitHub 分支 `codex/v1.16.0` 存在：相对 `main` ahead 12、behind 0，包含 12 个文件变更。尚未创建正式 Release。
+- 本轮已确认 GitHub 分支 `codex/v1.16.0` 存在，含 15 个提交、12 个文件变更；已开 Draft PR [#2](https://github.com/st800820/adb-screen-tool/pull/2)，未合并。尚未创建正式 Release。
 - 本轮尝试检查设备时，随包 ADB 服务启动失败（`could not read ok from ADB Server`）；未查询设备系统版本，也未启动设备录制。
 
 ## 发布前后续
 
 1. 修复或确认本机 ADB server 可正常启动后，检查测试手机 Android 版本；由用户在测试手机上勾选音频、选择 scrcpy 引擎、播放可公开测试音并录制一段，确认 MP4 中有音频轨且能听见。
-2. 音频验证通过后，将当前候选版正式发布到 GitHub Release；若设备/系统不支持，则先明确兼容限制并更新说明，再决定正式发布。
+2. 音频验证通过后，将当前候选版正式发布到 GitHub Release；若设备/系统不支持，则先明确兼容限制并更新说明，再决定是否合并 Draft PR 和正式发布。
 
 ## 环境
 
