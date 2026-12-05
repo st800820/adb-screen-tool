@@ -269,7 +269,7 @@ class H264Mp4Muxer:
         return _full(b"stco", 0, 0, struct.pack(">I", len(offsets))
                      + b"".join(struct.pack(">I", o) for o in offsets))
 
-    def _video_trak(self, first_chunk_off):
+    def _video_trak(self, offsets):
         n = len(self._samples)
         deltas = [0] * n
         for i in range(1, n):
@@ -301,7 +301,6 @@ class H264Mp4Muxer:
         stsc = _full(b"stsc", 0, 0, struct.pack(">IIII", 1, 1, 1, 1))
         stsz = _full(b"stsz", 0, 0, struct.pack(">II", 0, n)
                      + b"".join(struct.pack(">I", size) for _off, size in self._samples))
-        offsets = [first_chunk_off + off for off, _size in self._samples]
         chunk_offsets = self._chunk_offsets(offsets)
         stbl = _box(b"stbl", stsd + self._stts_bytes(deltas) + stss + stsc + stsz
                     + chunk_offsets)
@@ -324,7 +323,7 @@ class H264Mp4Muxer:
                      + struct.pack(">II", self.width << 16, self.height << 16))
         return _box(b"trak", tkhd + _box(b"mdia", mdhd + hdlr + minf)), ms
 
-    def _audio_trak(self, first_chunk_off):
+    def _audio_trak(self, offsets):
         freq, channels, _aot = _parse_asc(self._asc)
         n = len(self._a_samples)
         # PTS 微秒 → tick（采样率）；累积换算避免漂移
@@ -348,7 +347,6 @@ class H264Mp4Muxer:
         stsc = _full(b"stsc", 0, 0, struct.pack(">IIII", 1, 1, 1, 1))
         stsz = _full(b"stsz", 0, 0, struct.pack(">II", 0, n)
                      + b"".join(struct.pack(">I", size) for _off, size in self._a_samples))
-        offsets = [first_chunk_off + off for off, _size in self._a_samples]
         chunk_offsets = self._chunk_offsets(offsets)
         stbl = _box(b"stbl", stsd + self._stts_bytes(deltas) + stsc + stsz
                     + chunk_offsets)
@@ -386,26 +384,40 @@ class H264Mp4Muxer:
         if spool is None:
             raise MuxError("暂存文件已关闭")
         video_bytes = sum(size for _off, size in self._samples)
-        audio_bytes = (sum(size for _off, size in self._a_samples)
-                       if with_audio else 0)
+        audio_samples = self._a_samples if with_audio else []
+        audio_bytes = sum(size for _off, size in audio_samples)
         mdat_payload = video_bytes + audio_bytes
         spool.seek(0, os.SEEK_END)
         spool_size = spool.tell()
-        if spool_size != mdat_payload:
-            raise MuxError(
-                f"暂存流与样本索引长度不一致：{spool_size}/{mdat_payload} 字节")
+        # Smoothing can reference a source frame multiple times. Validate each
+        # range rather than requiring final samples to cover the spool once.
+        for label, samples in (("视频", self._samples), ("音频", audio_samples)):
+            for index, (offset, size) in enumerate(samples, 1):
+                if offset < 0 or size <= 0 or offset + size > spool_size:
+                    raise MuxError(
+                        f"{label}样本越界：第 {index} 个样本 "
+                        f"offset={offset}, size={size}, spool={spool_size}")
         if mdat_payload > 0xFFFFFFFF - 16:
             mdat_header = struct.pack(">I4sQ", 1, b"mdat", 16 + mdat_payload)
         else:
             mdat_header = struct.pack(">I4s", 8 + mdat_payload, b"mdat")
         media_data_off = len(ftyp) + len(mdat_header)
 
-        video_trak, video_ms = self._video_trak(media_data_off)
+        video_offsets = []
+        pos = media_data_off
+        for _offset, size in self._samples:
+            video_offsets.append(pos)
+            pos += size
+        audio_offsets = []
+        for _offset, size in audio_samples:
+            audio_offsets.append(pos)
+            pos += size
+        video_trak, video_ms = self._video_trak(video_offsets)
 
         traks = [video_trak]
         total_ms = video_ms
         if with_audio:
-            audio_trak, audio_ms = self._audio_trak(media_data_off)
+            audio_trak, audio_ms = self._audio_trak(audio_offsets)
             traks.append(audio_trak)
             total_ms = max(total_ms, audio_ms)
         next_track = 3 if with_audio else 2
@@ -431,8 +443,16 @@ class H264Mp4Muxer:
                 tmp_path = Path(f.name)
                 f.write(ftyp)
                 f.write(mdat_header)
-                spool.seek(0)
-                shutil.copyfileobj(spool, f, length=1024 * 1024)
+                for samples in (self._samples, audio_samples):
+                    for offset, size in samples:
+                        spool.seek(offset)
+                        remaining = size
+                        while remaining:
+                            chunk = spool.read(min(1024 * 1024, remaining))
+                            if not chunk:
+                                raise MuxError("样本暂存数据提前结束")
+                            f.write(chunk)
+                            remaining -= len(chunk)
                 f.write(moov)
                 f.flush()
                 os.fsync(f.fileno())
@@ -447,3 +467,4 @@ class H264Mp4Muxer:
                 except OSError:
                     pass
             self.close()
+
