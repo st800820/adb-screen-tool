@@ -64,9 +64,11 @@ except Exception:  # pragma: no cover
     def apk_stem(path):
         return ""
 
+from app_filter import matches_app_query, is_bulk_uninstall_allowed
+
 
 APP_NAME = "ADB Screen Tool"
-APP_VERSION = "1.15.0"
+APP_VERSION = "1.16.0"
 APP_AUTHOR = "涛声依旧"
 APP_REPO = "https://github.com/st800820/adb-screen-tool"
 APP_FEEDBACK = f"{APP_REPO}/issues"
@@ -1490,14 +1492,15 @@ class Sparkline(QWidget):
         p.setPen(QColor("#8FA3BD" if dark else "#6B7280"))
         p.setFont(QFont("Microsoft YaHei UI", 9))
         p.drawText(12, 22, self.title)
+        ymax = (self.ymax if self.unit == "%" else
+                max(self.ymax, max(self.data) * 1.15) if self.data else self.ymax)
         # 纵轴刻度
         p.setFont(QFont("Microsoft YaHei UI", 8))
         p.setPen(QColor("#7C90A8" if dark else "#9AA3AF"))
-        p.drawText(10, top + 8, "0")
-        p.drawText(4, bottom + 4, f"{self.ymax:.0f}")
+        p.drawText(4, top + 8, f"{ymax:.0f}")
+        p.drawText(10, bottom + 4, "0")
         if len(self.data) > 1:
             vals = self.data
-            ymax = max(self.ymax, max(vals) * 1.15)
             span = right - left
             step = span / max(len(vals) - 1, 1)
             path = QPainterPath()
@@ -2051,7 +2054,7 @@ class RecordPage(BasePage):
         self.engine_combo.currentIndexChanged.connect(self._sync_engine)
         _lay.addWidget(self.engine_combo)
 
-        self.chk_audio = QCheckBox("录制内部音频（实验：Android 11+，部分机型不支持）")
+        self.chk_audio = QCheckBox("录制内部声音（默认关闭；Android 11+ 且需设备支持）")
         self.chk_audio.setChecked(bool(self.main.cfg["rec_audio"]))
         self.chk_audio.setToolTip(
             "scrcpy 引擎专属：通过内嵌 scrcpy server 采集设备内部音频并封装进 MP4。\n"
@@ -2059,6 +2062,15 @@ class RecordPage(BasePage):
             "screenrecord 引擎本身不支持录音，此选项对其无效。")
         self.chk_audio.toggled.connect(lambda _: self._persist_rec_cfg())
         _lay.addWidget(self.chk_audio)
+        self.audio_notice = QLabel()
+        self.audio_notice.setObjectName("Hint")
+        self.audio_notice.setWordWrap(True)
+        self.audio_notice.setStyleSheet("color:#B45309; background:#FFFBEB; padding:6px 9px; border-radius:7px;")
+        self.chk_audio.toggled.connect(self._update_audio_notice)
+        self.engine_combo.currentIndexChanged.connect(
+            lambda _index: self._update_audio_notice(self.chk_audio.isChecked()))
+        _lay.addWidget(self.audio_notice)
+        self._update_audio_notice(self.chk_audio.isChecked())
 
         self.chk_smooth = QCheckBox("平滑补帧（推荐：填充卡顿空洞并规整为恒定帧率）")
         self.chk_smooth.setChecked(bool(self.main.cfg["rec_smooth"]))
@@ -2082,6 +2094,7 @@ class RecordPage(BasePage):
         self.dir_edit.setReadOnly(True)
         self.dir_edit.setCursorPosition(0)
         self.dir_edit.setObjectName("FieldInput")
+        self.dir_edit.textChanged.connect(lambda _text: self.refresh_output_history())
         browse = QPushButton("浏览…")
         browse.setObjectName("GhostButton")
         browse.clicked.connect(self.choose_dir)
@@ -2183,6 +2196,11 @@ class RecordPage(BasePage):
         durrow.setSpacing(6)
         self.duration_edit = QTimeEdit()
         self.duration_edit.setDisplayFormat("HH:mm:ss")
+        self.duration_edit.setButtonSymbols(QAbstractSpinBox.UpDownArrows)
+        self.duration_edit.setKeyboardTracking(False)
+        self.duration_edit.setFocusPolicy(Qt.StrongFocus)
+        self.duration_edit.setAccelerated(True)
+        self.duration_edit.setToolTip("使用右侧上下箭头或鼠标滚轮调整时分秒。")
         self.duration_edit.setObjectName("FieldInput")
         self.duration_edit.setFixedWidth(112)
         try:
@@ -2273,7 +2291,7 @@ class RecordPage(BasePage):
         self.progress.setVisible(False)
         right.add(self.progress)
 
-        fl = QLabel("本次产出文件（双击任意一行打开）")
+        fl = QLabel("录制成果历史（按时间倒序；双击任意一行打开）")
         fl.setObjectName("FieldLabel")
         right.add(fl)
         self.file_table = QTableWidget(0, 3)
@@ -2292,6 +2310,7 @@ class RecordPage(BasePage):
         self.file_table.setMinimumHeight(96)
         self.file_table.cellDoubleClicked.connect(self.open_output_file)
         right.add(self.file_table)
+        QTimer.singleShot(0, self.refresh_output_history)
         self.video_hint = QLabel("—")
         self.video_hint.setObjectName("Hint")
         self.video_hint.setWordWrap(True)
@@ -2455,6 +2474,13 @@ class RecordPage(BasePage):
             return
         if not self.require_device():
             return
+        if self.chk_audio.isChecked() and self.engine_combo.currentData() == "scrcpy":
+            answer = QMessageBox.question(
+                self, "确认录制设备声音",
+                "内部音频会写入录像文件。请确认你有权录制设备播放的声音。\n\n继续吗？",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if answer != QMessageBox.Yes:
+                return
         mode = self.schedule_combo.currentData()
         self._stop_flag = False
         self._scrcpy_fallback = False
@@ -3133,6 +3159,53 @@ class RecordPage(BasePage):
         val, unit = self._fmt_size(total)
         self.metric_size.set_value(val, unit)
 
+    def _update_audio_notice(self, enabled):
+        if not hasattr(self, "audio_notice"):
+            return
+        if enabled and self.engine_combo.currentData() != "scrcpy":
+            self.audio_notice.setText(
+                "当前选择 screenrecord；该引擎不支持内部音频，本次仍会是静音录像。")
+            self.audio_notice.setStyleSheet(
+                "color:#B45309; background:#FFFBEB; padding:6px 9px; border-radius:7px;")
+            return
+        if enabled:
+            self.audio_notice.setText(
+                "已开启内部声音采集。若设备或 ROM 限制捕获，结果会提示并保留无声视频。")
+            self.audio_notice.setStyleSheet(
+                "color:#166534; background:#F0FDF4; padding:6px 9px; border-radius:7px;")
+        else:
+            self.audio_notice.setText(
+                "当前为静音录像。要录到设备播放的声音，请勾选此项并使用 scrcpy 引擎。")
+            self.audio_notice.setStyleSheet(
+                "color:#B45309; background:#FFFBEB; padding:6px 9px; border-radius:7px;")
+
+    def refresh_output_history(self):
+        """Show every completed recording in the current output directory."""
+        try:
+            folder = Path(self._rec_dir())
+            files = sorted(
+                (p for p in folder.iterdir() if p.is_file()
+                 and p.suffix.lower() in {".mp4", ".mkv", ".webm", ".mov"}),
+                key=lambda p: p.stat().st_mtime, reverse=True)
+        except (OSError, TypeError):
+            files = []
+        table = self.file_table
+        table.setRowCount(len(files))
+        for row, path in enumerate(files):
+            try:
+                size = path.stat().st_size
+            except OSError:
+                size = 0
+            items = (QTableWidgetItem(path.name),
+                     QTableWidgetItem(human_size(size)),
+                     QTableWidgetItem(str(path.parent)))
+            items[0].setToolTip(str(path))
+            items[1].setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            items[2].setToolTip(str(path))
+            for col, item in enumerate(items):
+                item.setData(Qt.UserRole, str(path))
+                table.setItem(row, col, item)
+
     def stop_recording(self):
         if self._proc is None:
             return
@@ -3153,7 +3226,6 @@ class RecordPage(BasePage):
             self._armed = False
         self.btn_stop.setEnabled(False)
         self.progress.setVisible(False)
-        self.file_table.setRowCount(len(files))
         total = 0
         for i, f in enumerate(files):
             try:
@@ -3170,6 +3242,7 @@ class RecordPage(BasePage):
             for col, it in ((0, it0), (1, it1), (2, it2)):
                 it.setData(Qt.UserRole, f)
                 self.file_table.setItem(i, col, it)
+        self.refresh_output_history()
         self._update_video_hint(files)
         if self.chk_cfr.isChecked() and self._engine != "scrcpy":
             # scrcpy 引擎产物已经过平滑补帧（空洞填充+恒定帧率），
@@ -3220,14 +3293,7 @@ class RecordPage(BasePage):
         self._report_finished(files, errors)
 
     def _update_file_table_sizes(self, files):
-        for row, path in enumerate(files):
-            try:
-                size = os.path.getsize(path)
-            except OSError:
-                size = 0
-            item = self.file_table.item(row, 1)
-            if item:
-                item.setText(human_size(size))
+        self.refresh_output_history()
         total = 0
         for path in files:
             try:
@@ -3502,21 +3568,48 @@ class AppPage(BasePage):
         self.lbl_summary.setObjectName("Hint")
         list_card.add_title_widget(self.lbl_summary)
 
-        self.pkg_table = QTableWidget(0, 6)
+        fg_row = QHBoxLayout()
+        self.lbl_foreground = QLabel("当前前台应用：未读取")
+        self.lbl_foreground.setObjectName("Hint")
+        self.lbl_foreground.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        fg_row.addWidget(self.lbl_foreground, 1)
+        btn_fg = QPushButton("刷新前台应用")
+        btn_fg.setObjectName("GhostButton")
+        btn_fg.clicked.connect(self.refresh_foreground_app)
+        fg_row.addWidget(btn_fg)
+        list_card.add_layout(fg_row)
+
+        tools_row = QHBoxLayout()
+        self.app_search = QLineEdit()
+        self.app_search.setObjectName("FieldInput")
+        self.app_search.setPlaceholderText("搜索应用名称或包名…")
+        self.app_search.setClearButtonEnabled(True)
+        self.app_search.textChanged.connect(self._filter_apps)
+        tools_row.addWidget(self.app_search, 1)
+        self.select_all_apps = QCheckBox("全选当前结果")
+        self.select_all_apps.setTristate(True)
+        self.select_all_apps.toggled.connect(self._toggle_all_apps)
+        tools_row.addWidget(self.select_all_apps)
+        list_card.add_layout(tools_row)
+
+        self.pkg_table = QTableWidget(0, 7)
         self.pkg_table.setHorizontalHeaderLabels(
-            ["包名", "应用名称", "状态", "APK 路径", "用途分析", "卸载建议"])
+            ["", "包名", "应用名称", "状态", "APK 路径", "用途分析", "卸载建议"])
         hh = self.pkg_table.horizontalHeader()
         hh.setMinimumSectionSize(56)
         hh.setStretchLastSection(False)
-        for col in (0, 1, 2, 4, 5):
+        for col in (1, 2, 3, 5, 6):
             hh.setSectionResizeMode(col, QHeaderView.Interactive)
-        hh.setSectionResizeMode(3, QHeaderView.Stretch)
+        hh.setSectionResizeMode(4, QHeaderView.Stretch)
+        hh.setSectionResizeMode(0, QHeaderView.Fixed)
+        self.pkg_table.setColumnWidth(0, 36)
         self.pkg_table.verticalHeader().setDefaultSectionSize(32)
         self.pkg_table.verticalHeader().setVisible(False)
         # 关闭「选中单元格时整列表头高亮」，否则状态列会被误看成选中态
         self.pkg_table.horizontalHeader().setHighlightSections(False)
         self.pkg_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.pkg_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.pkg_table.itemChanged.connect(self._update_select_all_state)
         # 点击表头即可排序；「卸载建议」列按档位排（可安全卸载 → 谨慎 → 不可卸载）
         self.pkg_table.setSortingEnabled(True)
         self.pkg_table.horizontalHeader().setSectionsClickable(True)
@@ -3532,7 +3625,8 @@ class AppPage(BasePage):
         list_card.add(hint2)
         arow = QHBoxLayout()
         for text, fn in (("启动应用", self.launch_app), ("强制停止", self.stop_app),
-                         ("提取 APK", self.extract_apk), ("卸载应用", self.uninstall_app),
+                         ("提取 APK", self.extract_apk), ("清除数据", self.clear_app_data),
+                         ("卸载所选", self.uninstall_selected_apps),
                          ("广告清理", self.open_ad_clean)):
             b = QPushButton(text)
             b.setObjectName("GhostButton")
@@ -3838,15 +3932,20 @@ class AppPage(BasePage):
             pending = []
             for i, (pkg, path, kind, usage, advice, level, state, skey) in \
                     enumerate(rows):
+                check = QTableWidgetItem()
+                check.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable | Qt.ItemIsSelectable)
+                check.setCheckState(Qt.Unchecked)
+                check.setData(Qt.UserRole, (pkg, level, kind))
+                table.setItem(i, 0, check)
                 it_pkg = SortableItem(pkg)
                 it_pkg.setToolTip(pkg)
-                table.setItem(i, 0, it_pkg)
+                table.setItem(i, 1, it_pkg)
 
                 key = f"{pkg}|{path}"
                 name = self._labels.get(key) or self._fallback_name(pkg, path)
                 it_name = SortableItem(name)
                 it_name.setToolTip(name)
-                table.setItem(i, 1, it_name)
+                table.setItem(i, 2, it_name)
                 self._name_items[pkg] = it_name
                 if key not in self._labels:
                     pending.append((pkg, path))
@@ -3854,16 +3953,16 @@ class AppPage(BasePage):
                 it_state = SortableItem(state, skey)
                 it_state.setToolTip(self._state_tip(state))
                 self._paint_state(it_state, state)
-                table.setItem(i, 2, it_state)
+                table.setItem(i, 3, it_state)
                 self._state_items[pkg] = it_state
 
                 it_path = QTableWidgetItem(path)
                 it_path.setToolTip(path)
-                table.setItem(i, 3, it_path)
+                table.setItem(i, 4, it_path)
 
                 it_usage = QTableWidgetItem(usage)
                 it_usage.setToolTip(usage)
-                table.setItem(i, 4, it_usage)
+                table.setItem(i, 5, it_usage)
                 if level == "forbid":
                     it_usage.setForeground(QColor("#9CA3AF"))
 
@@ -3874,9 +3973,11 @@ class AppPage(BasePage):
                 it_adv.setForeground(QColor(fg))
                 it_adv.setBackground(QColor(bg))
                 it_adv.setTextAlignment(Qt.AlignCenter)
-                table.setItem(i, 5, it_adv)
+                table.setItem(i, 6, it_adv)
             self._fit_columns()
             table.setSortingEnabled(True)
+            self.select_all_apps.setChecked(False)
+            self._filter_apps(self.app_search.text())
             running = sum(1 for r in rows if r[6] != "未运行")
             self.lbl_summary.setText(
                 f"共 {len(rows)} 个应用 · 运行中 {running} 个"
@@ -3948,7 +4049,7 @@ class AppPage(BasePage):
             return
         table = self.pkg_table
         guard = table.isSortingEnabled() and \
-            table.horizontalHeader().sortIndicatorSection() == 1
+            table.horizontalHeader().sortIndicatorSection() == 2
         if guard:
             table.setSortingEnabled(False)
         it.setText(label)
@@ -3963,6 +4064,8 @@ class AppPage(BasePage):
         if total:
             self.lbl_summary.setText(
                 f"共 {table.rowCount()} 个应用 · 名称解析中 {self._label_count}/{total}")
+        if self.app_search.text().strip():
+            self._filter_apps(self.app_search.text())
             # 每 25 个落盘一次：中途关闭软件也不丢已解析结果
             if self._label_count % 25 == 0:
                 self._save_label_cache()
@@ -3971,6 +4074,8 @@ class AppPage(BasePage):
         running = sum(1 for it in self._state_items.values() if it.text() != "未运行")
         self.lbl_summary.setText(
             f"共 {self.pkg_table.rowCount()} 个应用 · 运行中 {running} 个 · 名称已缓存")
+        if self.app_search.text().strip():
+            self._filter_apps(self.app_search.text())
 
     def refresh_states(self):
         """只刷新运行状态（安装/卸载/启动/停止后调用，两次 shell 调用）。"""
@@ -4011,16 +4116,16 @@ class AppPage(BasePage):
 
         # 固定列：状态与卸载建议必须完整显示（颜色语义依赖文字）
         fixed = {
-            2: max(74, min(natural(2), 96)),
-            5: max(88, natural(5)),
+            3: max(74, min(natural(3), 96)),
+            6: max(88, natural(6)),
         }
         # 弹性列：按剩余宽度等比压缩，不低于可读下限
         flex = {
-            0: max(140, min(natural(0), 230)),
-            1: max(104, min(natural(1), 170)),
-            4: max(130, min(natural(4), 190)),
+            1: max(140, min(natural(1), 230)),
+            2: max(104, min(natural(2), 170)),
+            5: max(130, min(natural(5), 190)),
         }
-        avail = table.viewport().width()
+        avail = table.viewport().width() - 36
         if avail > 300:
             budget = avail - sum(fixed.values()) - 120      # 120px 留给路径列
             total = sum(flex.values())
@@ -4036,7 +4141,149 @@ class AppPage(BasePage):
         if not items:
             QMessageBox.information(self, "提示", "请先在列表中选择一个应用。")
             return ""
-        return self.pkg_table.item(items[0].row(), 0).text().strip()
+        return self.pkg_table.item(items[0].row(), 1).text().strip()
+
+    def refresh_foreground_app(self):
+        if not self.require_device():
+            return
+
+        def job():
+            return self.adb.foreground_activity(self.main.serial)
+
+        def done(result):
+            pkg, activity = result or ("", "")
+            self.lbl_foreground.setText(
+                f"当前前台应用：{pkg or '未获取'}"
+                + (f"  ·  {activity}" if activity else ""))
+            self.lbl_foreground.setToolTip(activity or pkg)
+
+        self.worker(job, on_done=done,
+                    on_fail=lambda e: self.lbl_foreground.setText(f"读取失败：{e}"))
+
+    def clear_app_data(self):
+        pkg = self.selected_pkg()
+        if not pkg or not self.require_device():
+            return
+        answer = QMessageBox.warning(
+            self, "确认清除应用数据",
+            f"将清除 {pkg} 的全部本地数据，包括登录状态、设置和离线内容。\n\n"
+            "此操作无法撤销，确定继续吗？",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer != QMessageBox.Yes:
+            return
+
+        def job():
+            return self.adb.shell(f"pm clear {pkg}")
+
+        def done(output):
+            text = (output or "").strip()
+            ok = "success" in text.casefold()
+            self.main.banner.show_msg(
+                f"{'已清除' if ok else '清除失败'}：{pkg} {text[:100]}",
+                "ok" if ok else "err", 6000)
+            self.refresh_list()
+
+        self.worker(job, on_done=done,
+                    on_fail=lambda e: self.main.banner.show_msg(f"清除失败：{e}", "err", 6000))
+
+    def _filter_apps(self, text):
+        query = (text or "").strip().casefold()
+        visible = 0
+        for row in range(self.pkg_table.rowCount()):
+            pkg = self.pkg_table.item(row, 1)
+            name = self.pkg_table.item(row, 2)
+            match = matches_app_query(pkg.text() if pkg else "",
+                                      name.text() if name else "", query)
+            self.pkg_table.setRowHidden(row, not match)
+            visible += bool(match)
+        if hasattr(self, "lbl_summary") and self.pkg_table.rowCount():
+            checked = len(self._checked_app_packages())
+            self.lbl_summary.setText(
+                f"显示 {visible}/{self.pkg_table.rowCount()} 个应用 · 已勾选 {checked} 个")
+
+    def _toggle_all_apps(self, checked):
+        state = Qt.Checked if checked else Qt.Unchecked
+        for row in range(self.pkg_table.rowCount()):
+            if not self.pkg_table.isRowHidden(row):
+                item = self.pkg_table.item(row, 0)
+                if item:
+                    item.setCheckState(state)
+
+    def _update_select_all_state(self, item):
+        if item.column() != 0:
+            return
+        visible = [self.pkg_table.item(row, 0)
+                   for row in range(self.pkg_table.rowCount())
+                   if not self.pkg_table.isRowHidden(row)]
+        checked = sum(1 for entry in visible
+                      if entry and entry.checkState() == Qt.Checked)
+        state = (Qt.Unchecked if not checked else
+                 Qt.Checked if checked == len(visible) else Qt.PartiallyChecked)
+        self.select_all_apps.blockSignals(True)
+        self.select_all_apps.setCheckState(state)
+        self.select_all_apps.blockSignals(False)
+
+    def _checked_app_packages(self):
+        selected = []
+        for row in range(self.pkg_table.rowCount()):
+            item = self.pkg_table.item(row, 0)
+            if item and item.checkState() == Qt.Checked:
+                data = item.data(Qt.UserRole)
+                if data:
+                    selected.append(data)
+        return selected
+
+    def uninstall_selected_apps(self):
+        if not self.require_device():
+            return
+        selected = self._checked_app_packages()
+        if not selected:
+            QMessageBox.information(self, "没有勾选应用", "请先勾选要卸载的应用。")
+            return
+        eligible = [pkg for pkg, level, kind in selected
+                    if is_bulk_uninstall_allowed(kind, level)]
+        blocked = [pkg for pkg, level, kind in selected
+                   if not is_bulk_uninstall_allowed(kind, level)]
+        if not eligible:
+            QMessageBox.warning(self, "无法批量卸载", "批量卸载仅适用于第三方应用；系统应用已被排除。")
+            return
+        if len(eligible) > 20:
+            QMessageBox.information(
+                self, "请缩小选择范围",
+                f"当前勾选了 {len(eligible)} 个可卸载应用。为避免误操作，"
+                "一次最多批量卸载 20 个；请取消多余勾选后重试。")
+            return
+        preview = "\n".join(eligible)
+        note = "\n\n卸载会删除应用本地数据。此操作无法撤销。"
+        if blocked:
+            note += f"\n已自动跳过 {len(blocked)} 个系统关键组件。"
+        answer = QMessageBox.warning(
+            self, "确认批量卸载",
+            f"将卸载 {len(eligible)} 个应用：\n\n{preview}{note}\n\n继续吗？",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer != QMessageBox.Yes:
+            return
+
+        self.main.set_busy(True, "批量卸载中…")
+        def job():
+            results = []
+            for pkg in eligible:
+                output = self.adb.shell(f"pm uninstall {pkg}")
+                results.append((pkg, output.strip()))
+            return results
+
+        def done(results):
+            self.main.set_busy(False)
+            ok = sum("success" in out.casefold() for _, out in results)
+            self.main.banner.show_msg(
+                f"卸载完成：成功 {ok}/{len(results)} 个；失败项请查看安装日志。",
+                "ok" if ok == len(results) else "info", 8000)
+            for pkg, output in results:
+                self.log(f"卸载 {'成功' if 'success' in output.casefold() else '失败'}：{pkg} — {output[:140]}")
+            self.refresh_list()
+
+        self.worker(job, on_done=done,
+                    on_fail=lambda e: (self.main.set_busy(False), self._pfail(e)))
 
     def launch_app(self):
         pkg = self.selected_pkg()
@@ -6422,7 +6669,7 @@ class DpadButton(QPushButton):
 
 
 class ControlPage(BasePage):
-    """远程控制 + 文件传输 + 我的应用 + 应用预设 + 自动化。
+    """远程控制 + 文件传输 + 显示快捷设置 + 应用预设 + 自动化。
 
     布局：左列「遥控器 / 文件传输」纵向排列，右列为可滚动的三块
     「我的应用 / 应用启动预设 / 自动化」。所有动作都落在 ADB 原语
@@ -6622,6 +6869,34 @@ class ControlPage(BasePage):
         arow.addStretch(1)
         apps_card.add_layout(arow)
         side.addWidget(apps_card)
+        apps_card.hide()
+        self._apps_panel_removed = True
+        self.fg_pkg = QLabel("—")
+        self.fg_act = QLabel("—")
+
+        display_card = Card("显示快捷设置")
+        display_card.add(QLabel("调整设备屏幕亮度与方向，设置立即应用到当前连接的设备。"))
+        display_row = QHBoxLayout()
+        display_row.addWidget(self._field_label("亮度"))
+        self.display_brightness = QSpinBox()
+        self.display_brightness.setRange(0, 255)
+        self.display_brightness.setValue(128)
+        self.display_brightness.setSuffix(" / 255")
+        self.display_brightness.setFixedWidth(118)
+        display_row.addWidget(self.display_brightness)
+        display_row.addSpacing(12)
+        display_row.addWidget(self._field_label("方向"))
+        self.display_rotation = QComboBox()
+        for label, value in (("跟随自动旋转", "auto"), ("竖屏", "portrait"),
+                             ("横屏", "landscape"), ("反向竖屏", "reverse")):
+            self.display_rotation.addItem(label, value)
+        display_row.addWidget(self.display_rotation, 1)
+        self.btn_apply_display = QPushButton("应用设置")
+        self.btn_apply_display.setObjectName("PrimaryButton")
+        self.btn_apply_display.clicked.connect(self.apply_display_settings)
+        display_row.addWidget(self.btn_apply_display)
+        display_card.add_layout(display_row)
+        side.addWidget(display_card)
 
         # ---- 应用启动预设 ----
         preset = Card("应用启动预设")
@@ -6921,6 +7196,9 @@ class ControlPage(BasePage):
 
     # ---------- 第三方应用 ----------
     def refresh_apps(self):
+        # The installed-app tools now live exclusively on AppPage.
+        if getattr(self, "_apps_panel_removed", False):
+            return
         if not self.require_device():
             return
         page = self.main.page("应用管理")
@@ -7211,6 +7489,28 @@ class ControlPage(BasePage):
 
         self.worker(job, on_done=done,
                     on_fail=lambda e: self.quick_status.setText(f"清理缓存失败：{e}"))
+
+    def apply_display_settings(self):
+        """Apply user-selected brightness and orientation over the active ADB link."""
+        if not self.require_device():
+            return
+        brightness = self.display_brightness.value()
+        rotation = self.display_rotation.currentData()
+        commands = [f"settings put system screen_brightness {brightness}"]
+        if rotation == "auto":
+            commands.extend(("settings put system accelerometer_rotation 1",))
+        else:
+            angle = {"portrait": 0, "landscape": 1, "reverse": 2}.get(rotation, 0)
+            commands.extend(("settings put system accelerometer_rotation 0",
+                             f"settings put system user_rotation {angle}"))
+        try:
+            for command in commands:
+                self.adb.shell(command)
+            self.quick_status.setText("屏幕亮度与方向设置已发送")
+            self.main.banner.show_msg("显示设置已应用到设备", "ok", 4000)
+        except Exception as exc:
+            self.quick_status.setText(f"应用显示设置失败：{exc}")
+            self.main.banner.show_msg(f"应用显示设置失败：{exc}", "err", 6000)
 
     def quick_mute(self):
         if not self.require_device():
@@ -11074,7 +11374,13 @@ QLineEdit:read-only { background:#F8FAFC; color:#475569; }
 QLineEdit#IPBox { font-size:15px; font-weight:600; text-align:center; padding:7px 0; }
 QLabel#IPDot { color:#94A3B8; font-size:16px; font-weight:700; }
 QSpinBox::up-button, QSpinBox::down-button, QTimeEdit::up-button, QTimeEdit::down-button {
-    width:0; height:0; border:none;
+    subcontrol-origin:border; width:16px; border:none; background:transparent;
+}
+QSpinBox::up-button, QTimeEdit::up-button { subcontrol-position:top right; }
+QSpinBox::down-button, QTimeEdit::down-button { subcontrol-position:bottom right; }
+QSpinBox::up-button:hover, QSpinBox::down-button:hover,
+QTimeEdit::up-button:hover, QTimeEdit::down-button:hover {
+    background:#EFF6FF; border-radius:4px;
 }
 QComboBox::drop-down { border:none; width:24px; }
 QComboBox QAbstractItemView {
@@ -11607,3 +11913,4 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
