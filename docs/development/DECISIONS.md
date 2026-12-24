@@ -962,3 +962,80 @@ scrcpy（内嵌 server 实测行为）**帧头 u64 的最高两位是标志位**
 
 **遗留可选项**：「导出 CFR」（对本 mux 直接改写 stts 等间隔即可，比 screenrecord 路径
 干净）未实现——含音频轨文件本就跳过 CFR，优先级低，留待有用户反馈再做。
+
+---
+
+## D-072　平滑补帧改为「只重排 PTS，不复制样本」+ 录制时长对齐墙钟（2026-12-23，v1.17.1）
+
+**背景**：Android 6 电视盒子（BAOFENG_TV MST_6A838，1920×1080）真机测试。
+`--scrcpy-test` 与 GUI 录制产物被 ffmpeg 判为非法 H.264：4 秒 90+ 条
+`illegal short term buffer state detected` / `Missing reference picture`。
+
+**隔离实验**（`temp/v117_tv/_smooth_test.py`，4 组 3.5 s 真机录制）：
+| 组 | 平滑 | pad_to | ffmpeg 错误行 |
+|---|---|---|---|
+| A_raw | 否 | 否 | 0（但成片仅 3.4 s，空洞 0.41 s） |
+| B_smooth（旧实现） | 是 | 否 | 96 |
+| C_pad | 否 | 是 | 0（尾帧延长） |
+| D_both（旧实现） | 是 | 是 | 88 |
+
+**决策**：
+1. `smooth_video()` 不再复制压缩样本（同一 P 帧 frame_num 不变被解两次 → 参考状态非法），
+   改为按总时长（`pts[-1]-pts[0]+_tail_dur_us`）把 n 帧等间隔铺开：`step = span/n`，
+   PTS 重排后 `stts` 单条 = 严格 CFR，样本/体积/码流不变，总时长 = 录制时长。
+   （`step = span/(n-1)` 会让总时长放大 n/(n-1)，3 帧 5 秒变 7.5 秒，故用 span/n。）
+2. `pad_to()` 只延长尾帧显示时长（`_tail_dur_us`），不追加样本；目标坐标用
+   `pts[0] + wall`（盒子 scrcpy PTS 原点 ≈3.9e10 µs，不是 0）；未开平滑时尾帧延长
+   也写入最后一个 delta。
+3. `add_frame` 以 NAL type 5 判关键帧；`stss` 至少写 1 条（0 条 = 全片无关键帧，
+   ffmpeg 跳过全部样本）。
+4. 录制时长对齐墙钟：`rec.start()` 返回后重置 `_start_ts`（启动 0.6–1.6 s 不计入），
+   scrcpy 由录制线程按 `end` 精确停止（`_tick` 不再为 scrcpy 置 `_stop_flag`）。
+5. `--scrcpy-test` 先 `rec.stop()` 再 join 注入线程、`wm size` 查询提前到 `start()` 前。
+
+**验收**：隔离对照 errlines 96→0；真机 5 s 录制 5.1 s/11 帧/ffmpeg stderr 空；
+`--scrcpy-test 6 mp4` 6.00 s/69 帧/max_gap 0.09 s；`tests/test_mp4mux_smoothing.py`
+按新语义重写 5 项，unittest 8/8 OK；CLI 538/538、GUI 31/31。
+
+**同轮设备兼容决策**：
+- `logcat -c` 在 Android 6 盒子会永久卡死 logd → 程序禁用，改本地时间戳过滤；
+- root 检测三模式 `shell / su -c / su 0`（toolbox su 只有 `su 0`）；
+- 无电池设备（`present:false` 或电压温度全 0）→ 电池/温度显示「—」，InfoPage 明示
+  「未检测到电池（电视 / 机顶盒由电源适配器供电）」；
+- 自检 `_check_record` 顶层 box 遍历；screenrecord 只出 1 帧空壳时自动 `_check_scrcpy`
+  复验（≥5 帧、≥2 s、≥1 关键帧）。
+
+---
+
+## D-073　v1.18.0 P0：三独立页 + 日志服务修复 + 设备侧解析兼容性（2026-12-24）
+
+**背景**：按 `docs/20261223_v1.17.1_电视真机测试报告与改进规划.md` §5 完成 v1.18 P0。
+设备 DHCP 由 `192.168.76.71` 变为 `192.168.76.73`（同机 BAOFENG_TV MST_6A838）。
+
+**决策**：
+1. **三页独立而非塞进现有 Tab**：新增 `DevicesPage` / `FilesPage` / `StoragePage` 并纳入 NAV（11→14 项），
+   侧栏条目 36→30 px 保证 690 高全露。核心逻辑复用 `DeviceCard`、`_ls_dir_listing`、
+   `AdbClient.push/pull`、`read_emmc_health`、`list_partitions`、`_is_root/_root_cmd`，
+   老 `FilePanel` 与诊断页存储 Tab 保留不动（兼容既有布局与测试）。
+2. **文件操作串行任务队列**：`FilesPage._enqueue` 单 worker 顺序执行，避免并发 adb 争抢；
+   `_safe_remote` 禁止相对路径与 `..`；设备侧删除/恢复均二次确认。
+3. **固件恢复默认禁用**：必须显式勾选风险确认框 + 弹窗确认 + 镜像大小 ≤ 分区大小×1.1，
+   才允许 `dd if=<remote> of=<dev>`；备份用 dd 只读 + pull + `.img.sha256`。
+4. **日志服务一键修复**：程序不再下发 `logcat -c`，但用户若被其它工具卡死 logd，
+   诊断页 12 s 无输出时高亮「重启日志服务」，按 `_is_root` 三模式执行
+   `stop logd; sleep 1; start logd` 并自动重采。
+5. **设备侧解析按实测格式修正**：
+   - `_parse_ls_line` 补 Android 6 toolbox **7 字段**（`perm owner group size date time name`）；
+     旧实现误按 6 字段解析，把 `08:05 a.txt` 当文件名（老 FilePanel 同受影响）。
+   - `only_new` 模式流式 logcat 加 `-T 50` 尾部跟随（老设备不支持时回退），`_since`
+     用设备端 `date +%s`；实测设备 8 Mb 缓冲积压 107,292 行旧日志时，无 `-T` 要几十秒
+     才追上实时、界面 0 行，加 `-T 50` 后 3.56 s 收 194 行。
+   - `_root_sh` 增 `timeout` 参数，dd 按分区大小动态 `max(120, min(1800, mb // 3))` 秒
+     （实测 cache 分区 1600 MB 在固定 60 s 超时并在 /sdcard 留下 838 MB 残留）。
+6. **设备型号缓存自愈**：`DevicesPage.set_devices` 若发现新上线设备缺型号，
+   后台 `_fetch_models` 补查并刷新卡片，避免与 `MainWindow.refresh_devices` 并发回调互相覆盖。
+
+**验收**：P0 专项 28/28、CLI 538/538、GUI 31/31、单测 8/8、`--render` 14 页亮/暗（源码+exe）、
+exe 冒烟 82.7 s 全过；产物 `output/ADB_Screen_Tool_v1.18.0.exe`（55.6 MB，
+SHA-256 `214BBE410CE28195DD15E3152635E9950D50AAE3FD2FE79A5F7335AADC5368F5`）。
+详见 `docs/20261224_v1.18.0_P0验收报告.md`。

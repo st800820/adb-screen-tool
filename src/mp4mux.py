@@ -135,6 +135,7 @@ class H264Mp4Muxer:
             Path(spool_dir).mkdir(parents=True, exist_ok=True)
         self._spool = tempfile.TemporaryFile(mode="w+b", dir=spool_dir)
         self._finalized = False
+        self._tail_dur_us = 0    # 单帧成片时由 pad_to() 延长的尾帧时长（微秒）
 
     def _store_sample(self, data: bytes):
         """将压缩样本追加到临时文件，仅在内存保存位置与长度。"""
@@ -186,8 +187,12 @@ class H264Mp4Muxer:
             return
         self._pts.append(int(pts_us))
         self._samples.append(self._store_sample(_avcc_from_sample(nals)))
-        if key is None:
-            key = any((nal[0] & 0x1F) == 5 for nal in nals)
+        # 以 NAL 类型为准兜底：scrcpy 帧头的关键帧标志偶尔缺失（弱盒子高分辨率
+        # 过载时实测首帧无标志），漏标会让 stss 为空 → 播放器跳过全部样本
+        if any((nal[0] & 0x1F) == 5 for nal in nals):
+            key = True
+        elif key is None:
+            key = False
         if key:
             self._sync.append(len(self._samples))  # 1 起始序号
 
@@ -198,53 +203,63 @@ class H264Mp4Muxer:
         self._a_pts.append(int(pts_us))
         self._a_samples.append(self._store_sample(bytes(data)))
 
+    def pad_to(self, pts_us: int):
+        """把尾帧的显示时长延长到墙钟时长（pts_us 为从首帧起算的微秒数）。
+
+        静止画面时编码器只在画面变化时出帧，最后帧 PTS 会远小于实际录制时长
+        （实测录 5 秒只得 0.3 秒）。**不复制样本**——复制 P 帧（frame_num 不变）
+        会破坏 H.264 参考状态、被解码器判为非法码流；这里只把尾帧的 stts
+        时长加长（由 _video_trak 写入），码流保持原样、100% 合法。
+        须在 smooth_video / finalize 之前调用。
+        """
+        if not self._pts or self._finalized:
+            return False
+        # pts_us 是「从首帧起算的墙钟时长」；scrcpy 的 PTS 原点不一定是 0
+        # （实测电视盒子从开机微秒计时，约 3.9e10），必须换算到同一坐标系
+        target = self._pts[0] + int(pts_us)
+        extra = target - self._pts[-1]
+        if extra <= 50_000:
+            return False
+        self._tail_dur_us = max(self._tail_dur_us, extra)
+        return True
+
     @property
     def audio_ready(self):
         return bool(self._asc and self._a_samples and self._a_pts)
 
-    # ---------- 平滑重采样（空洞填充 + CFR） ----------
+    # ---------- 时间表规整（CFR，不复制样本） ----------
 
     def smooth_video(self, min_fps=10, max_fps=30):
-        """对视频帧序列做「空洞填充 + 恒定帧率」重采样（须在 finalize 前调用）。
+        """把视频轨时间表规整为恒定帧率（须在 finalize 前调用）。
 
-        背景：弱设备编码器欠载时输出 VFR——局部正常、偶发 0.9~2s 长空洞，
-        播放器表现为严重卡顿。处理：
-        1. 目标帧率取「间隔中位数」并夹在 [min_fps, max_fps]；
-        2. 从首帧 PTS 起按等间隔铺网格，每个网格点放「≤该时刻的最近帧」
-           （复制样本数据，实时流语义下画面正确）；
-        3. 空洞被按正常节奏填充，全轨变成恒定帧率，任何播放器均可平滑播放。
-
-        音画同步：视频网格铺满原 PTS 区间（总时长不变），音频轨不动。
-        体积代价：长空洞处复制帧约 (码率×空洞时长) 的重复数据，默认可接受。
-
-        已接近恒定帧率且帧率达标时跳过（返回 False），避免好设备白白膨胀体积。
+        v1.17.1 修正（实测电视盒子踩坑）：
+        - 旧实现用「复制最近帧的压缩样本」填洞。对 H.264 这是非法码流：同一
+          P 帧（frame_num 不变）被送进解码器两次，ffmpeg 报
+          `illegal short term buffer state detected` / `Missing reference picture`
+          （800x448 录 4 秒 90+ 条错误），硬件解码器可能花屏或拒播；
+        - 空洞本来意味着「画面没变化」，复制帧与「上一帧多显示一会儿」视觉等价。
+          因此改为**只重排 PTS**：按总时长（含 pad_to 的尾帧延长）把 n 帧等间隔
+          铺开，样本一个不动 → 码流合法、体积不膨胀、总时长不变。
+        min_fps/max_fps 保留仅为兼容旧调用签名。
+        返回是否修改了时间表。
         """
         n = len(self._pts)
-        if n < 4:
+        if n < 2:
             return False
-        gaps = sorted(self._pts[i] - self._pts[i - 1] for i in range(1, n))
-        med = gaps[(n - 1) // 2]
-        if med <= 0:
+        span = (self._pts[-1] - self._pts[0]) + self._tail_dur_us
+        if span <= 0:
             return False
-        fps = max(min_fps, min(max_fps, int(round(1_000_000 / med))))
-        step = 1_000_000 // fps
-        span = self._pts[-1] - self._pts[0]
-        # 已经足够平滑（最长间隔 <1.8 步长 且 帧密度达标）→ 不处理
-        if gaps[-1] <= step * 1.8 and n >= max(span / 1e6 * fps * 0.75, 8):
-            return False
-        sync_set = set(self._sync)
-        new_pts, new_samples, new_sync = [], [], []
-        j = 0
-        t = self._pts[0]
-        while t <= self._pts[-1]:
-            while j + 1 < n and self._pts[j + 1] <= t:
-                j += 1
-            new_pts.append(t)
-            new_samples.append(self._samples[j])
-            if (j + 1) in sync_set:
-                new_sync.append(len(new_samples))
-            t += step
-        self._pts, self._samples, self._sync = new_pts, new_samples, new_sync
+        step = max(1, int(round(span / (n - 1))))
+        gaps = [self._pts[i] - self._pts[i - 1] for i in range(1, n)]
+        if self._tail_dur_us == 0 and all(
+                abs(g - step) <= max(1, step * 0.02) for g in gaps):
+            return False  # 已是恒定帧率
+        # step 取 span/n：n 个样本正好铺满 [base, base+span]，成片时长 == 录制时长
+        # （用 span/(n-1) 时总时长 = n·step，帧数少时会放大，3 帧 5 秒会变 7.5 秒）
+        step = max(1, int(round(span / n)))
+        base = self._pts[0]
+        self._pts = [base + i * step for i in range(n)]
+        self._tail_dur_us = 0
         return True
 
     # ---------- 内部：轨构造 ----------
@@ -269,12 +284,19 @@ class H264Mp4Muxer:
         return _full(b"stco", 0, 0, struct.pack(">I", len(offsets))
                      + b"".join(struct.pack(">I", o) for o in offsets))
 
-    def _video_trak(self, first_chunk_off):
+    def _video_trak(self, offsets):
         n = len(self._samples)
         deltas = [0] * n
         for i in range(1, n):
             deltas[i] = max(self._pts[i] - self._pts[i - 1], 1)
-        deltas[0] = deltas[1] if n > 1 else 33333
+        if n > 1:
+            deltas[0] = deltas[1]
+            # 未开平滑时 pad_to 的尾帧延长也要落到最后一个样本上（否则录 5 秒只显示 1 秒）
+            if self._tail_dur_us > 0:
+                deltas[-1] += self._tail_dur_us
+        else:
+            # 单帧成片（静止画面 / 仅收到 1 帧）：用 pad_to 记录的墙钟时长
+            deltas[0] = max(self._tail_dur_us, 33333)
         total_us = sum(deltas)
 
         stsd_entry = (
@@ -291,8 +313,11 @@ class H264Mp4Muxer:
         avc1 = struct.pack(">I", 8 + len(stsd_entry)) + b"avc1" + stsd_entry
         stsd = _full(b"stsd", 0, 0, struct.pack(">I", 1) + avc1)
 
-        stss = _full(b"stss", 0, 0, struct.pack(">I", len(self._sync)) + b"".join(
-            struct.pack(">I", s) for s in self._sync))
+        # stss 至少写 1 个同步样本：entry_count=0 会被 ffmpeg / 播放器理解为
+        # 「全片没有关键帧」→ 跳过所有样本（实测弱盒子无 IDR 时录出 0 帧可解码文件）
+        sync = self._sync or [1]
+        stss = _full(b"stss", 0, 0, struct.pack(">I", len(sync)) + b"".join(
+            struct.pack(">I", s) for s in sync))
         # 每样本一个 chunk（stsc 单条 (1,1,1) + stco n 条）：这是各播放器
         # 兼容性最好的标准写法。实测「单 chunk 装 n 样本」的写法会让
         # ffmpeg 报 contradictory STSC and STCO 并拒绝打开（v1.14.2 修复）。
@@ -301,7 +326,6 @@ class H264Mp4Muxer:
         stsc = _full(b"stsc", 0, 0, struct.pack(">IIII", 1, 1, 1, 1))
         stsz = _full(b"stsz", 0, 0, struct.pack(">II", 0, n)
                      + b"".join(struct.pack(">I", size) for _off, size in self._samples))
-        offsets = [first_chunk_off + off for off, _size in self._samples]
         chunk_offsets = self._chunk_offsets(offsets)
         stbl = _box(b"stbl", stsd + self._stts_bytes(deltas) + stss + stsc + stsz
                     + chunk_offsets)
@@ -324,7 +348,7 @@ class H264Mp4Muxer:
                      + struct.pack(">II", self.width << 16, self.height << 16))
         return _box(b"trak", tkhd + _box(b"mdia", mdhd + hdlr + minf)), ms
 
-    def _audio_trak(self, first_chunk_off):
+    def _audio_trak(self, offsets):
         freq, channels, _aot = _parse_asc(self._asc)
         n = len(self._a_samples)
         # PTS 微秒 → tick（采样率）；累积换算避免漂移
@@ -348,7 +372,6 @@ class H264Mp4Muxer:
         stsc = _full(b"stsc", 0, 0, struct.pack(">IIII", 1, 1, 1, 1))
         stsz = _full(b"stsz", 0, 0, struct.pack(">II", 0, n)
                      + b"".join(struct.pack(">I", size) for _off, size in self._a_samples))
-        offsets = [first_chunk_off + off for off, _size in self._a_samples]
         chunk_offsets = self._chunk_offsets(offsets)
         stbl = _box(b"stbl", stsd + self._stts_bytes(deltas) + stsc + stsz
                     + chunk_offsets)
@@ -386,26 +409,40 @@ class H264Mp4Muxer:
         if spool is None:
             raise MuxError("暂存文件已关闭")
         video_bytes = sum(size for _off, size in self._samples)
-        audio_bytes = (sum(size for _off, size in self._a_samples)
-                       if with_audio else 0)
+        audio_samples = self._a_samples if with_audio else []
+        audio_bytes = sum(size for _off, size in audio_samples)
         mdat_payload = video_bytes + audio_bytes
         spool.seek(0, os.SEEK_END)
         spool_size = spool.tell()
-        if spool_size != mdat_payload:
-            raise MuxError(
-                f"暂存流与样本索引长度不一致：{spool_size}/{mdat_payload} 字节")
+        # Smoothing can reference a source frame multiple times. Validate each
+        # range rather than requiring final samples to cover the spool once.
+        for label, samples in (("视频", self._samples), ("音频", audio_samples)):
+            for index, (offset, size) in enumerate(samples, 1):
+                if offset < 0 or size <= 0 or offset + size > spool_size:
+                    raise MuxError(
+                        f"{label}样本越界：第 {index} 个样本 "
+                        f"offset={offset}, size={size}, spool={spool_size}")
         if mdat_payload > 0xFFFFFFFF - 16:
             mdat_header = struct.pack(">I4sQ", 1, b"mdat", 16 + mdat_payload)
         else:
             mdat_header = struct.pack(">I4s", 8 + mdat_payload, b"mdat")
         media_data_off = len(ftyp) + len(mdat_header)
 
-        video_trak, video_ms = self._video_trak(media_data_off)
+        video_offsets = []
+        pos = media_data_off
+        for _offset, size in self._samples:
+            video_offsets.append(pos)
+            pos += size
+        audio_offsets = []
+        for _offset, size in audio_samples:
+            audio_offsets.append(pos)
+            pos += size
+        video_trak, video_ms = self._video_trak(video_offsets)
 
         traks = [video_trak]
         total_ms = video_ms
         if with_audio:
-            audio_trak, audio_ms = self._audio_trak(media_data_off)
+            audio_trak, audio_ms = self._audio_trak(audio_offsets)
             traks.append(audio_trak)
             total_ms = max(total_ms, audio_ms)
         next_track = 3 if with_audio else 2
@@ -431,8 +468,16 @@ class H264Mp4Muxer:
                 tmp_path = Path(f.name)
                 f.write(ftyp)
                 f.write(mdat_header)
-                spool.seek(0)
-                shutil.copyfileobj(spool, f, length=1024 * 1024)
+                for samples in (self._samples, audio_samples):
+                    for offset, size in samples:
+                        spool.seek(offset)
+                        remaining = size
+                        while remaining:
+                            chunk = spool.read(min(1024 * 1024, remaining))
+                            if not chunk:
+                                raise MuxError("样本暂存数据提前结束")
+                            f.write(chunk)
+                            remaining -= len(chunk)
                 f.write(moov)
                 f.flush()
                 os.fsync(f.fileno())

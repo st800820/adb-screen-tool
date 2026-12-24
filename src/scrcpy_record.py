@@ -82,6 +82,10 @@ class ScrcpyRecorder:
         self._audio_frames = 0
         self._skipped = 0
         self.stream_error = None  # 收流中途异常（尽力封装已完成部分）
+        self._t0 = None           # 握手完成（开始收流）的墙钟时间，用于静止画面补齐时长
+        self.video_frames = 0     # 最终写入 mux 的视频帧数（含平滑补帧）
+        self.keyframes = 0        # 其中被标记为关键帧（IDR）的数量
+        self._streams = None      # mp4 收流解析状态（跨 pump 调用保持，半包不丢）
 
     # ---------- 准备 ----------
     def push_server(self):
@@ -112,6 +116,10 @@ class ScrcpyRecorder:
         self.audio_note = ""
         self._out_path = Path(out_path)
         self._mux = None
+        self._streams = None
+        self.stream_error = None
+        self.video_frames = 0
+        self.keyframes = 0
         self.push_server()
         self.port = self._free_port()
         rc, out, err = self.adb.run(
@@ -199,6 +207,9 @@ class ScrcpyRecorder:
         self.width, self.height = struct.unpack(">II", meta[4:12])
         self._mux = H264Mp4Muxer(
             self.width, self.height, spool_dir=self._out_path.parent)
+        self._t0 = time.time()
+        self._streams = {"v": {"sock": self.sock, "buf": bytearray(),
+                               "want": 12, "kind": "header"}}
 
         if self.audio_sock is not None:
             head = extra + (self._recv_exact(self.audio_sock, 4 - len(extra), stall=8) or b"")
@@ -267,15 +278,26 @@ class ScrcpyRecorder:
 
     def _pump_mp4(self, seconds: float):
         """双 socket（视频 + 可选音频）收流。用 selector 轮询，谁有数据读谁；
-        音频流解析失配时自动丢弃音频、视频继续（部分 MIUI 音频捕获异常）。"""
-        end = time.time() + seconds
-        streams = {"v": {"sock": self.sock, "buf": bytearray(), "want": 12, "kind": "header"}}
-        if self.audio_active:
+        音频流解析失配时自动丢弃音频、视频继续（部分 MIUI 音频捕获异常）。
+
+        解析状态（半包缓冲）保存在 self._streams 上、跨 pump() 调用保持：
+        GUI 以 pump(0.4) 循环收流，若每次重建状态，跨窗口边界的半帧会被丢弃，
+        后续字节全部错位（实测报「视频帧头异常 size=…」甚至整段 0 帧）。
+        """
+        if self._streams is None:
+            self._streams = {"v": {"sock": self.sock, "buf": bytearray(),
+                                   "want": 12, "kind": "header"}}
+        streams = self._streams
+        if self.audio_active and "a" not in streams and self.audio_sock is not None:
             streams["a"] = {"sock": self.audio_sock, "buf": bytearray(),
                             "want": 12, "kind": "header"}
+        end = time.time() + seconds
         sel = selectors.DefaultSelector()
         for key, st in streams.items():
-            sel.register(st["sock"], selectors.EVENT_READ, key)
+            try:
+                sel.register(st["sock"], selectors.EVENT_READ, key)
+            except Exception:
+                pass
         try:
             while time.time() < end:
                 try:
@@ -376,8 +398,17 @@ class ScrcpyRecorder:
         self._file = None
         mux_err = None
         if self._mux is not None:
-            # 仅在已收到视频 config（可成片）时封装；握手早期失败直接放弃，避免掩盖原始错误
-            if getattr(self._mux, "sps", None) and getattr(self._mux, "pps", None):
+            # 仅在已收到视频 config 且至少收到 1 帧时封装；握手早期失败或整段 0 帧
+            # 不写空壳文件（由调用方按 video_frames == 0 给出明确提示）
+            if (getattr(self._mux, "sps", None) and getattr(self._mux, "pps", None)
+                    and getattr(self._mux, "_pts", None)):
+                try:
+                    # 静止画面时编码器只在画面变化时出帧，最后帧 PTS 会远小于实际录制时长
+                    # （录 5 秒只得 0.3 秒视频）。按墙钟时长补齐尾帧，保证成片时长=录制时长
+                    if getattr(self, "_t0", None) and getattr(self._mux, "_pts", None):
+                        self._mux.pad_to(int((time.time() - self._t0) * 1_000_000))
+                except Exception:
+                    pass
                 try:
                     # 弱设备空洞填充+恒定帧率（失败不阻断封装，保留原始帧）
                     if getattr(self, "smooth", True):
@@ -385,6 +416,8 @@ class ScrcpyRecorder:
                             self._mux.smooth_video()
                         except Exception:
                             pass
+                    self.video_frames = len(getattr(self._mux, "_pts", []) or [])
+                    self.keyframes = len(getattr(self._mux, "_sync", []) or [])
                     self._mux.finalize(self._out_path)
                 except Exception as exc:
                     mux_err = exc
