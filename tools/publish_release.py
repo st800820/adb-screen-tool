@@ -55,6 +55,7 @@ FILES = [
     ("README.md", "README.md", "100644"),
     ("HANDOFF.md", "HANDOFF.md", "100644"),
     ("build.py", "build.py", "100755"),
+    ("requirements.txt", "requirements.txt", "100644"),
     ("DECISIONS.md", "docs/development/DECISIONS.md", "100644"),
     ("RISKS.md", "docs/development/RISKS.md", "100644"),
     (".github/workflows/ci.yml", ".github/workflows/ci.yml", "100644"),

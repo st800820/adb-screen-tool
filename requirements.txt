@@ -1,0 +1,4 @@
+# ADB Screen Tool 运行与打包依赖（GitHub Actions 的 setup-python pip 缓存按本文件哈希）
+PySide6-Essentials>=6.6
+pyinstaller>=6.0
+pillow>=10.0
