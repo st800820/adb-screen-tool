@@ -1170,3 +1170,11 @@ v1.18.1 / v1.18.2 / v1.18.3 / v1.19.0 均未推送（无 GitHub 凭据），`too
 8. **CI 去重 + 依赖锁版本（#10）**：`concurrency: group: ci-${{ github.sha }}, cancel-in-progress: true`——main 与 tag 同 sha 只保留一套 test+build；`requirements.txt` 从 `>=` 改为 `==` 锁到本地实测 8 个包版本，两个 job 都 `pip install -r requirements.txt`，升级依赖必须先本地 `tools/ci_check.py` + `build.py`。**风险**：CI 是 Python 3.12、本地 3.13，锁定组合待首次运行确认。
 9. **发版脚本幂等（#11）**：`API_TIMEOUT=600`、`UPLOAD_TIMEOUT=1200`、`UPLOAD_ATTEMPTS=2`；`ApiError.status` 区分 404（创建）与其它错误（不吞）；`git_blob_sha` 本地算 blob sha 复用未变文件；新 tree == base tree 跳过提交；标签/Release 存在则更新、资产 `state=uploaded` 且大小与 digest 一致则跳过；上传 5xx/超时重试前 `_drop_unfinished_assets` 清 `starter`；`--resume-upload` 只补资产。**教训**：58 MB 经代理上传实测 238 s，180 s 超时必炸且服务端留 `starter` 占名。
 10. **验收**：单测 91/91（+32，新增 4 个测试文件）；`tools/ci_check.py` `[OK]`；真机 `temp/v119_tv_test.py` 44/44、`temp/v1191_fix_probe.py` 12/12、中文路径安装探针单机 6.0 s / 批量 5.7 s Success；exe `output/ADB_Screen_Tool_v1.19.1.exe` 58,431,100 字节 SHA-256 `3ebcb37b5652576ca5ce92f91fae4b287cf196a616613b95b4cdd0c6ab36cbe8`，6 项冒烟全 EXIT=0。详见 `docs/20261225_v1.19.1_录屏验证与审查修复验收报告.md`。
+
+## D-080 · v1.19.1 发布 + CI 首跑暴露的 CI-only 问题（2026-12-25）
+
+1. **发布**：沿用既有 classic PAT，`publish_release.py --token-stdin` 一次成功——提交 `b61e1b66`（88 文件，复用 66 blob、新上传 22）、main、tag `v1.19.1`、Release id 497015228、资产 id 938978683（58,431,100 B，digest `sha256:3ebcb37b…ab36cbe8` 与本地一致）。后续 CI 修复提交 `abd1cf77` → `9a064bf4` → `50729dbd` 均由同一脚本推送：每次只新上传 1 个 blob、资产一致跳过上传、标签 PATCH 强制移动、Release PATCH 更新——幂等逻辑实战验证。
+2. **CI-only 问题 ①：测试硬编码本机绝对路径**。`test_publish_release_units.test_files_manifest_valid` 用 `pub.PROJECT`（`E://…`）找文件，CI runner 上不存在 → 改用测试文件推导的仓库根 `ROOT`；又因 `DECISIONS.md`/`RISKS.md` 本地在根、远端在 `docs/development/`，改为「本地路径或远端路径任一存在」。
+3. **CI-only 问题 ②：工具脚本默认路径写死本机**。`publish_release.py` 的 `PROJECT` 默认是本地绝对路径，`_pkg_files()` 在 CI 检出目录 `os.walk` 不存在的路径静默返回空 → `FILES` 缺全部 `src/adbtool/**`。**决策**：`PROJECT` 默认取脚本所在仓库根目录（`tools/` 的上一级），`PUBLISH_PROJECT` 环境变量仍可覆盖；本地与 CI 行为一致。
+4. **教训**：进仓库的测试/工具只允许用相对 `__file__` 的路径，禁止出现 `E://…` 之类本机路径；推送前用「只含远端路径的模拟检出目录」跑一遍单测（本次补做后 91/91 通过）。
+5. **CI 结果**：提交 `50729dbd` 的 run 51741045844 **success**——test job（锁定依赖安装 → compileall → 91 单测 → 亮暗 28 张渲染）与 build job（platform-tools + ffmpeg → build.py → `--ffmpeg-test` → artifact）全过；`concurrency: ci-${{ github.sha }}` 生效：main+tag 两次 push 事件只保留 1 套运行，另 1 套 cancelled。锁定依赖在 Python 3.12 安装成功，无需调整版本。
