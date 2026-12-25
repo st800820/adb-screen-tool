@@ -295,7 +295,7 @@ adb-screen-tool/
 - [x] v1.18.2 P1 后两项：**应用详情 / 权限**（`dumpsys package` 解析：概要 12 行 + 权限清单中文说明与授予状态，复制 / 导出 TXT / 打开系统应用信息，兼容 Android 6/11/14 与 Shared UID）、**系统工具集**（分辨率与 DPI、动画缩放、默认桌面、时区、预装应用停用 / 启用，每次修改回读校验）；真机端到端 42/42、单测 23/23
 - [x] v1.18.3 P2 工程化：**单文件 15,662 行拆为 `src/adbtool/` 包**（AST + symtable 自动拆分，行为等价 28 张渲染逐像素对比）、**GitHub Actions CI**（compileall + unittest + 28 张渲染 + 打包 exe）、本地 `tools/ci_check.py`
 - [x] v1.19.0 真投屏 / 脚本 / 批量运维：**真投屏**（scrcpy H.264 视频流 → 内置 ffmpeg 软解 → 实时画面，三档画质，鼠标直控；修正 scrcpy 触控消息字节布局与视频空间坐标换算）、**自动化脚本**（8 种步骤、录制回放、条件等待、JSON 导入导出、旧按键宏迁移）、**批量运维**（多设备并行截屏 / 安装 APK / 推送文件 / 采集日志）；真机端到端 44/44、单测 59/59
-- [x] GitHub Actions CI 自动构建（`9906fbe5` 起 main/tag 推送自动跑单测 + 28 张渲染 + 打包 exe + `--ffmpeg-test`；v1.19.1 起按 commit sha 去重 + 依赖锁版本）；Release 仍由本地 `tools/publish_release.py` 发布（v1.19.1 已发布，提交 `50729dbd`）
+- [x] GitHub Actions CI 自动构建（`9906fbe5` 起 main/tag 推送自动跑单测 + 28 张渲染 + 打包 exe + `--ffmpeg-test`；v1.19.1 起按 commit sha 去重 + 依赖锁版本）；Release 仍由本地 `tools/publish_release.py` 发布（v1.19.1 已发布，功能提交 `50729dbd`）
 - [x] v1.19.1 代码审查修复：**脚本命令注入**（`text` 单引号安全引用 + 控制字符拒绝、`package_running` 包名校验、`run_script` 入口再校验）、**`text_visible` 旧 XML 假阳性**（dump 前删旧文件 + 校验输出）、**配置原子写**（tmp+fsync+`.bak`+`os.replace`，损坏备份 `config.corrupt.json`）、**非 ASCII 安装暂存**（含批量与远端名清洗）、**scrcpy 会话 serial 归属**、**server stdout drain**；CI 按 sha 去重 + 依赖锁版本；发版脚本超时/重试/幂等/`--resume-upload`；录屏真机复验通过，单测 91/91、真机端到端 44/44（详见 `docs/20261225_v1.19.1_录屏验证与审查修复验收报告.md`）
 
 ## 许可

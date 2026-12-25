@@ -1,6 +1,6 @@
 # HANDOFF — ADB Screen Tool
 
-> 当前版本：v1.19.1（**已发布**：提交 `50729dbd`，tag/Release `v1.19.1`（Release id 497015228），资产 `ADB_Screen_Tool.exe` 58,431,100 字节，SHA-256 `3EBCB37B…AB36CBE8` 与本地一致；CI run 51741045844 test+build 全绿。本地 exe `output/ADB_Screen_Tool_v1.19.1.exe`）
+> 当前版本：v1.19.1（**已发布**：功能修复提交 `50729dbd`，其后仅文档更新提交；tag/Release `v1.19.1`（Release id 497015228），资产 `ADB_Screen_Tool.exe` 58,431,100 字节，SHA-256 `3EBCB37B…AB36CBE8` 与本地一致；CI run 51741045844 test+build 全绿。本地 exe `output/ADB_Screen_Tool_v1.19.1.exe`）
 > 仓库：https://github.com/st800820/adb-screen-tool  
 > 产品目标：好看、好用、稳定
 
@@ -19,7 +19,7 @@
 - **验收**：`tools/ci_check.py` `[OK]`（compileall 0.3 s、91 单测 1.7 s、亮暗各 14 张 5.9/6.2 s）；`temp/v119_tv_test.py` **44/44**；`temp/v1191_fix_probe.py` **12/12**；exe 冒烟全 EXIT=0：`--ffmpeg-test`、`--selftest-net`（最新发布 v1.19.0）、`--render` 亮暗各 14 张、`--check 192.168.76.74:5555 --with-record --quiet`（截屏 2,478,807 B；screenrecord 83,185 B / 4 帧 / 8.5 s；全部通过）、`--scrcpy-test 192.168.76.74:5555 6 mp4`（1,693,250 B / 58 帧 / 6.00 s / 57 帧 / 9.5 fps / max_gap 0.11 s；M2 通过）。
 - **产物** `output/ADB_Screen_Tool_v1.19.1.exe`（58,431,100 字节，SHA-256 `3ebcb37b5652576ca5ce92f91fae4b287cf196a616613b95b4cdd0c6ab36cbe8`）；`APP_VERSION = "1.19.1"`；`tools/publish_release.py` 的 TAG/EXE/FILES（+4 新测试 + 本报告）/说明已升到 v1.19.1。
 - **发布（14:40）**：用既有 classic PAT 执行 `publish_release.py --token-stdin` → 提交 `b61e1b66`（88 文件，复用 66、新上传 22）、main、tag `v1.19.1`、Release id 497015228、资产 id 938978683（digest `sha256:3ebcb37b…ab36cbe8` 与本地一致）。
-- **CI 首跑暴露 2 个 CI-only 问题并修**：① `test_files_manifest_valid` 用本地绝对路径 `PROJECT` 找文件（CI runner 不存在）→ 改仓库根 `ROOT`，且兼容本地/远端路径不同的 `DECISIONS.md`/`RISKS.md`（远端在 `docs/development/`）；② `publish_release.py` 的 `PROJECT` 默认写死本地路径导致 `_pkg_files()` 在 CI 走空、`FILES` 缺 `src/adbtool/**` → 默认改为脚本所在仓库根目录（`tools/` 上一级，`PUBLISH_PROJECT` 可覆盖）。依次提交 `abd1cf77` → `9a064bf4` → `50729dbd`（每次仅 1 个新 blob，87 复用；标签强制移动、Release 更新、资产一致跳过上传）；最终 `50729dbd` 的 CI run **51741045844 success**（test：91 单测 + 28 渲染；build：打包 exe + `--ffmpeg-test` + artifact），concurrency 去重生效（每次 push 仅 1 套运行，另 1 套 cancelled）。
+- **CI 首跑暴露 2 个 CI-only 问题并修**：① `test_files_manifest_valid` 用本地绝对路径 `PROJECT` 找文件（CI runner 不存在）→ 改仓库根 `ROOT`，且兼容本地/远端路径不同的 `DECISIONS.md`/`RISKS.md`（远端在 `docs/development/`）；② `publish_release.py` 的 `PROJECT` 默认写死本地路径导致 `_pkg_files()` 在 CI 走空、`FILES` 缺 `src/adbtool/**` → 默认改为脚本所在仓库根目录（`tools/` 上一级，`PUBLISH_PROJECT` 可覆盖）。依次提交 `abd1cf77` → `9a064bf4` → `50729dbd`（每次仅 1 个新 blob，87 复用；标签强制移动、Release 更新、资产一致跳过上传）；最终 `50729dbd` 的 CI run **51741045844 success**（其后仅文档更新的提交 CI run 51741659109 同样 success，main 最新提交以仓库为准）（test：91 单测 + 28 渲染；build：打包 exe + `--ffmpeg-test` + artifact），concurrency 去重生效（每次 push 仅 1 套运行，另 1 套 cancelled）。
 
 ## v1.19.0 发布与代码审查（2026-12-25，详见 `docs/20261225_v1.19.0_代码审查与下一步改进计划.md`）
 
