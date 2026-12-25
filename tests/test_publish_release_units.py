@@ -41,8 +41,9 @@ class PublishReleaseUnitTests(unittest.TestCase):
         files = self.pub.FILES
         remotes = [f[1] for f in files]
         self.assertEqual(len(remotes), len(set(remotes)))
+        # 用仓库根目录（测试文件上一级）解析，不能用 pub.PROJECT：那是本地绝对路径，CI runner 上不存在
         missing = [f[0] for f in files
-                   if not (Path(self.pub.PROJECT) / f[0]).exists()]
+                   if not (ROOT / f[0]).exists()]
         self.assertEqual(missing, [])
         self.assertTrue(any(f[1] == ".github/workflows/ci.yml" for f in files))
         self.assertTrue(any(f[1] == "requirements.txt" for f in files))
