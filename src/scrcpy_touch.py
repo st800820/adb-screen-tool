@@ -16,6 +16,7 @@
 否则发送缓冲堆积可能阻塞。socket 收发均加锁，支持 UI 线程外调用。
 """
 
+import collections
 import random
 import socket
 import struct
@@ -78,18 +79,38 @@ class TouchSession:
         self.port = 0
         self.scid = random.randint(1, 0x7FFFFFFF)
         self._lock = threading.Lock()
+        self._server_lines = collections.deque(maxlen=100)
+        self._server_thread = None
+
+    def _serial_args(self, args):
+        """带 -s 的参数前缀：固定 self.serial，不依赖 adb.serial（多设备不串台）。"""
+        serial = self.serial or getattr(self.adb, "serial", "")
+        return (["-s", serial] if serial else []) + list(args)
+
+    def _drain_server(self, proc):
+        stream = getattr(proc, "stdout", None)
+        if stream is None:
+            return
+        try:
+            for raw in iter(stream.readline, b""):
+                line = raw.decode("utf-8", "replace").rstrip()
+                if line:
+                    self._server_lines.append(line)
+        except Exception:
+            pass
 
     # ---------- 启动 ----------
     def start(self):
         if not self.jar_path.exists():
             raise TouchError(f"缺少 server jar：{self.jar_path}")
-        rc, out, err = self.adb.push(str(self.jar_path), REMOTE_JAR, timeout=120)
+        rc, out, err = self.adb.push(str(self.jar_path), REMOTE_JAR, timeout=120,
+                                     serial=self.serial or None)
         if rc != 0:
             raise TouchError(f"推送 scrcpy-server 失败：{(err or out).strip()[:200]}")
         self.port = self._free_port()
         rc, out, err = self.adb.run(
-            self.adb._s(["forward", f"tcp:{self.port}",
-                         f"localabstract:scrcpy_{self.scid:08x}"]), timeout=20)
+            self._serial_args(["forward", f"tcp:{self.port}",
+                               f"localabstract:scrcpy_{self.scid:08x}"]), timeout=20)
         if rc != 0:
             raise TouchError(f"端口转发失败：{(err or out).strip()[:200]}")
 
@@ -102,16 +123,27 @@ class TouchSession:
             "control=true", "tunnel_forward=true",
             "send_dummy_byte=false",
         ]
-        cmd = [self.adb.adb_path] + self.adb._s(["shell"] + args)
+        cmd = [self.adb.adb_path] + self._serial_args(["shell"] + args)
         self.proc = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            startupinfo=self.adb._startupinfo())
-        self.sock = self._connect(8)
-        # 立即发一个无副作用事件验证通道（ACTION_MOVE 单点原位，设备不响应动作）
+            stdin=subprocess.DEVNULL, startupinfo=self.adb._startupinfo())
+        self._server_thread = threading.Thread(
+            target=self._drain_server, args=(self.proc,),
+            name="scrcpy-touch-log", daemon=True)
+        self._server_thread.start()
         try:
-            self._send_touch(ACTION_MOVE, self.width // 2, self.height // 2)
-        except OSError as exc:
-            raise TouchError(f"控制通道不可用：{exc}")
+            self.sock = self._connect(8)
+            # 立即发一个无副作用事件验证通道（ACTION_MOVE 单点原位，设备不响应动作）
+            try:
+                self._send_touch(ACTION_MOVE, self.width // 2, self.height // 2)
+            except OSError as exc:
+                raise TouchError(f"控制通道不可用：{exc}")
+        except Exception:
+            try:
+                self.stop()
+            except Exception:
+                pass
+            raise
 
     def _free_port(self) -> int:
         s = socket.socket()
@@ -196,18 +228,35 @@ class TouchSession:
                 self.sock = None
         # 关闭控制通道后 server 自行退出，仍兜底清理
         try:
-            self.adb.shell("pkill -f com.genymobile.scrcpy.Server", timeout=10)
+            serial = self.serial or getattr(self.adb, "serial", "")
+            if serial:
+                self.adb.shell_on(serial, "pkill -f com.genymobile.scrcpy.Server", timeout=10)
+            else:
+                self.adb.shell("pkill -f com.genymobile.scrcpy.Server", timeout=10)
         except Exception:
             pass
-        try:
-            if self.proc:
-                self.proc.terminate()
-                self.proc.wait(timeout=3)
-        except Exception:
-            pass
+        proc = self.proc
+        if proc is not None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=3)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            try:
+                if getattr(proc, "stdout", None):
+                    proc.stdout.close()
+            except Exception:
+                pass
         self.proc = None
+        th = self._server_thread
+        self._server_thread = None
+        if th is not None and th.is_alive():
+            th.join(timeout=0.5)
         try:
-            self.adb.run(self.adb._s(["forward", "--remove", f"tcp:{self.port}"]),
+            self.adb.run(self._serial_args(["forward", "--remove", f"tcp:{self.port}"]),
                          timeout=10)
         except Exception:
             pass

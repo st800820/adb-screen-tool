@@ -29,10 +29,12 @@
 """
 
 import os
+import collections
 import selectors
 import socket
 import struct
 import subprocess
+import threading
 import time
 import random
 from pathlib import Path
@@ -91,17 +93,34 @@ class ScrcpyRecorder:
         self.keyframes = 0        # 其中被标记为关键帧（IDR）的数量
         self._streams = None      # mp4 收流解析状态（跨 pump 调用保持，半包不丢）
         self.eof = False          # 视频流已结束/失配（收流循环据此退出）
+        self._server_lines = collections.deque(maxlen=100)  # server 日志尾部（诊断用）
+        self._server_thread = None
 
     @property
     def live_frames(self):
         """录制进行中已封装的视频帧数（供界面实时判断画面静止/编码器欠载）。"""
         return len(self._mux._pts) if self._mux is not None else 0
 
+    @property
+    def server_log(self):
+        """scrcpy server 最近输出（stdout/stderr 尾部，最多 100 行，诊断用）。"""
+        return "\n".join(self._server_lines)
+
+    def _serial_args(self, args):
+        """带 -s 的参数前缀：固定用构造时的 self.serial，不依赖 adb.serial。
+
+        多设备场景下 adb.serial 可能指向别的设备（或为空）；旧实现混用
+        adb._s / adb.shell / adb.push，会把 jar 推到别的设备、转发建错、清理落空。
+        """
+        serial = self.serial or getattr(self.adb, "serial", "")
+        return (["-s", serial] if serial else []) + list(args)
+
     # ---------- 准备 ----------
     def push_server(self):
         if not self.jar_path.exists():
             raise ScrcpyError(f"缺少 server jar：{self.jar_path}")
-        rc, out, err = self.adb.push(str(self.jar_path), REMOTE_JAR, timeout=120)
+        rc, out, err = self.adb.push(str(self.jar_path), REMOTE_JAR, timeout=120,
+                                     serial=self.serial or None)
         if rc != 0:
             raise ScrcpyError(f"推送 scrcpy-server 失败：{(err or out).strip()[:200]}")
 
@@ -135,7 +154,8 @@ class ScrcpyRecorder:
         self.push_server()
         self.port = self._free_port()
         rc, out, err = self.adb.run(
-            self.adb._s(["forward", f"tcp:{self.port}", f"localabstract:scrcpy_{self.scid:08x}"]),
+            self._serial_args(["forward", f"tcp:{self.port}",
+                               f"localabstract:scrcpy_{self.scid:08x}"]),
             timeout=20)
         if rc != 0:
             raise ScrcpyError(f"端口转发失败：{(err or out).strip()[:200]}")
@@ -160,22 +180,50 @@ class ScrcpyRecorder:
         if mode == "raw":
             # M1：关闭全部协议头，码流直出
             args.append("raw_stream=true")
-        cmd = [self.adb.adb_path] + self.adb._s(["shell"] + args)
+        cmd = [self.adb.adb_path] + self._serial_args(["shell"] + args)
         self.server_proc = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            startupinfo=self.adb._startupinfo())
+            stdin=subprocess.DEVNULL, startupinfo=self.adb._startupinfo())
+        # server 日志必须持续读走：管道（Windows 约 4–64 KB）写满后 adb shell 会阻塞，
+        # server 随之卡死。daemon 线程 drain 并保留尾部供诊断。
+        self._server_lines.clear()
+        self._server_thread = threading.Thread(
+            target=self._drain_server, args=(self.server_proc,),
+            name="scrcpy-server-log", daemon=True)
+        self._server_thread.start()
 
-        self.sock, _dummy = self._connect_ready(8, expect_dummy=True)
-        self._bytes = 0
-        self._frames = 0
-        self._audio_frames = 0
-        self._skipped = 1
-        self._after_video_connect()
-        if mode == "raw":
-            self._file = open(self._out_path, "wb")
-        else:
-            self._handshake_meta(audio)
+        try:
+            self.sock, _dummy = self._connect_ready(8, expect_dummy=True)
+            self._bytes = 0
+            self._frames = 0
+            self._audio_frames = 0
+            self._skipped = 1
+            self._after_video_connect()
+            if mode == "raw":
+                self._file = open(self._out_path, "wb")
+            else:
+                self._handshake_meta(audio)
+        except Exception:
+            # 握手失败也要清理：杀 server、撤端口转发，否则设备端残留进程
+            try:
+                self.stop()
+            except Exception:
+                pass
+            raise
         return self._out_path
+
+    def _drain_server(self, proc):
+        """持续读取 scrcpy server 的 stdout/stderr，避免管道写满阻塞（#6）。"""
+        stream = getattr(proc, "stdout", None)
+        if stream is None:
+            return
+        try:
+            for raw in iter(stream.readline, b""):
+                line = raw.decode("utf-8", "replace").rstrip()
+                if line:
+                    self._server_lines.append(line)
+        except Exception:
+            pass
 
     def _connect_ready(self, deadline_s: float, expect_dummy=True):
         """循环连接直到可读。返回 (socket, 已消费的首字节)。
@@ -469,18 +517,36 @@ class ScrcpyRecorder:
                 pass
             self._mux = None
         try:
-            self.adb.shell("pkill -f com.genymobile.scrcpy.Server", timeout=10)
+            serial = self.serial or getattr(self.adb, "serial", "")
+            if serial:
+                self.adb.shell_on(serial, "pkill -f com.genymobile.scrcpy.Server", timeout=10)
+            else:
+                self.adb.shell("pkill -f com.genymobile.scrcpy.Server", timeout=10)
         except Exception:
             pass
-        try:
-            if self.server_proc:
-                self.server_proc.terminate()
-                self.server_proc.wait(timeout=3)
-        except Exception:
-            pass
+        proc = self.server_proc
+        if proc is not None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=3)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            try:
+                if getattr(proc, "stdout", None):
+                    proc.stdout.close()
+            except Exception:
+                pass
         self.server_proc = None
+        th = self._server_thread
+        self._server_thread = None
+        if th is not None and th.is_alive():
+            th.join(timeout=0.5)
         try:
-            self.adb.run(self.adb._s(["forward", "--remove", f"tcp:{self.port}"]), timeout=10)
+            self.adb.run(self._serial_args(["forward", "--remove", f"tcp:{self.port}"]),
+                         timeout=10)
         except Exception:
             pass
         if mux_err is not None:

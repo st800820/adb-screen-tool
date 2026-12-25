@@ -86,6 +86,39 @@ class BatchOpsTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 batch_ops.install_apk(adb, "SER", str(Path(td) / "missing.apk"))
 
+    def test_install_apk_delegates_to_adb_install(self):
+        class FakeInstallAdb(FakeBatchAdb):
+            def __init__(self):
+                super().__init__()
+                self.install_calls = []
+
+            def install(self, apk, extra=(), serial=""):
+                self.install_calls.append((apk, tuple(extra), serial))
+                return 0, "Success", ""
+
+        adb = FakeInstallAdb()
+        with tempfile.TemporaryDirectory() as td:
+            apk = Path(td) / "demo.apk"
+            apk.write_bytes(b"PK\x03\x04")
+            self.assertEqual(batch_ops.install_apk(adb, "SER", str(apk)), "Success")
+            self.assertEqual(adb.install_calls, [(str(apk), ("-r",), "SER")])
+            self.assertEqual(adb.runs, [])
+
+    def test_install_apk_non_ascii_path_staged_in_fallback(self):
+        adb = FakeBatchAdb()
+        with tempfile.TemporaryDirectory() as td:
+            zh_dir = Path(td) / "中文目录"
+            zh_dir.mkdir()
+            apk = zh_dir / "应用 安装包.apk"
+            apk.write_bytes(b"PK\x03\x04")
+            self.assertEqual(batch_ops.install_apk(adb, "SER", str(apk)), "Success")
+            args = adb.runs[0]
+            self.assertEqual(args[:4], ["-s", "SER", "install", "-r"])
+            staged = args[4]
+            self.assertTrue(staged.isascii(), staged)
+            self.assertNotEqual(staged, str(apk))
+            self.assertFalse(Path(staged).exists())
+
     def test_push_file_ascii_and_non_ascii(self):
         adb = FakeBatchAdb()
         with tempfile.TemporaryDirectory() as td:

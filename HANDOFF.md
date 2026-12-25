@@ -1,8 +1,31 @@
 # HANDOFF — ADB Screen Tool
 
-> 当前版本：v1.19.0（本地构建 `output/ADB_Screen_Tool_v1.19.0.exe`，55.7 MB，58,425,228 字节，SHA-256 `68190FF1…B68B72C5`；**最新 GitHub Release 仍是 v1.18.0**；v1.18.1 / v1.18.2 / v1.18.3 / v1.19.0 均未推送——缺 GitHub 凭据，`tools/publish_release.py` 已升到 v1.19.0，拿到 PAT 后一次合并发版）
+> 当前版本：v1.19.1（**本地已构建，待发布**：`output/ADB_Screen_Tool_v1.19.1.exe` 58,431,100 字节，SHA-256 `3EBCB37B…AB36CBE8`；上一已发布版本 v1.19.0 = 提交 `9906fbe5` / Release id 496982040）
 > 仓库：https://github.com/st800820/adb-screen-tool  
 > 产品目标：好看、好用、稳定
+
+## v1.19.1 录屏验证 + 审查修复 #1~#6 + 发版脚本/CI/依赖/单测（2026-12-25，详见 `docs/20261225_v1.19.1_录屏验证与审查修复验收报告.md`）
+
+- **录屏真机验证（scrcpy 引擎）**：`.74` 盒子（Z93A / Android 11）与 USB 小米手机（`985465d0` / Android 14）实测可用——严格 MP4 校验、CFR、ffmpeg 全片解码 0 错、faststart 后 `moov` 在 `mdat` 前、音频轨有帧、无残留 server 进程。口径：编码器只在画面变化时出帧，间歇动作平均 ~10.7 fps，连续滑动 12.5~21.1 fps；修复后 `.74` 8 s 音频 **179 帧 / 21.1 fps / max_gap 0.05 s（10/10）**。脚本 `temp/v1191_record_verify.py`。
+- **#1 命令注入**（`macro_script.py:72/82/252/343`）：新增 `shell_quote`（单引号包裹 + `'`→`'\''`）；`normalize_step` 拒绝 `text` 控制字符、要求 `condition(package_running)` 的 value 匹配 `PKG_RE`；`package_running` 运行时再判；`run_script` 入口先 `normalize_script`（纵深防御，非法直接 `{ok:False}`）；`text` 用 `input text {shell_quote(safe)}`。真机注入探针（`;`、`$()`、反引号）3 个目标文件均未创建。
+- **#2 `text_visible` 假阳性**（`:285`）：dump 前 `rm -f /sdcard/adbtool_ui.xml`；dump 输出含 `error` 且不含 `dumped to` 直接 False；`cat` 结果须含 `<hierarchy`。真机设置页「蓝牙」True / 桌面 False。
+- **#3 配置原子写**（`core/config.py:84/90/141`）：`save()` 写 `config.json.tmp{pid}` → flush + fsync → 旧文件备份 `config.json.bak` → `os.replace`，失败清 tmp 返回 False；`load()` 非 dict 视为损坏，坏文件复制 `config.corrupt.json` 后回退 `.bak` 或默认。
+- **#4 非 ASCII 安装**（`core/adb.py:559/575/597`、`batch_ops.py:60`、`pages/app.py:477/484/587`）：`AdbClient.install(apk, extra=(), serial="")` 非 ASCII 路径统一 `_ascii_stage_path` 暂存并 `finally` 清理；`push` 增显式 `serial`；新增 `safe_remote_name`（`微信.apk`→`file.apk`、`应用 v2 (1).apk`→`v2_1.apk`）；`batch_ops.install_apk` 委托 `adb.install`，回退自行暂存。真机 `temp/v1191_install/中文目录/桌面 启动器.apk` 单机 6.0 s / 批量 5.7 s 均 Success、无 `stage_*` 残留。
+- **#5 scrcpy 显式 serial**（`scrcpy_record.py:109/119/135/478`、`scrcpy_touch.py:85/103/221`）：`_serial_args` 统一 `-s self.serial or adb.serial`；`push_server` 带 serial；forward / remove 走 `_serial_args`；pkill 走 `shell_on(serial)`；`start()` 异常先 `stop()` 再抛出。真机把 `adb.serial` 设成 `BOGUS_SERIAL_DO_NOT_USE` 仍录 20 s 成功（握手 1.31/3.39 s、230/234 帧、12 关键帧）。
+- **#6 server stdout drain**（`scrcpy_record.py:96/105/185/215/543`）：`stdin=DEVNULL` + `stdout=PIPE, stderr=STDOUT` + daemon 线程读入 `deque(maxlen=100)`，`server_log` 暴露尾部；`stop()` 关管道并 join。探针见 `[server] INFO: Device: [Sunniwell] Sunniwell Z93A (Android 11)`。
+- **#10 CI / 依赖**：`ci.yml` 加 `concurrency: group: ci-${{ github.sha }}`（main+tag 同 sha 只跑一套）；`requirements.txt` 锁到本地实测版本（PySide6-Essentials/shiboken6 6.9.3、pyinstaller 6.22.3、hooks-contrib 2026.10、altgraph 0.17.5、pefile 2024.8.26、pywin32-ctypes 0.2.3、pillow 13.0.0），两 job 均 `pip install -r requirements.txt`。CI 为 Python 3.12，锁定组合待推送后首次实跑确认。
+- **#11 发版脚本**（`tools/publish_release.py`）：`API_TIMEOUT=600`、`UPLOAD_TIMEOUT=1200`、`UPLOAD_ATTEMPTS=2`；`ApiError`；`git_blob_sha` 复用远端 blob；树相同跳过提交；标签/Release/资产幂等；`upload_asset` 5xx/超时重试并 `_drop_unfinished_assets` 清 `starter`；`asset_matches` 用 API digest 校验；`--resume-upload`。
+- **单测 59 → 91（+32）**：`test_macro_script` 17→25；`test_batch_ops` 7→9；新增 `test_config_store` 6、`test_adb_core` 8、`test_scrcpy_record_units` 4、`test_publish_release_units` 4。
+- **验收**：`tools/ci_check.py` `[OK]`（compileall 0.3 s、91 单测 1.7 s、亮暗各 14 张 5.9/6.2 s）；`temp/v119_tv_test.py` **44/44**；`temp/v1191_fix_probe.py` **12/12**；exe 冒烟全 EXIT=0：`--ffmpeg-test`、`--selftest-net`（最新发布 v1.19.0）、`--render` 亮暗各 14 张、`--check 192.168.76.74:5555 --with-record --quiet`（截屏 2,478,807 B；screenrecord 83,185 B / 4 帧 / 8.5 s；全部通过）、`--scrcpy-test 192.168.76.74:5555 6 mp4`（1,693,250 B / 58 帧 / 6.00 s / 57 帧 / 9.5 fps / max_gap 0.11 s；M2 通过）。
+- **产物** `output/ADB_Screen_Tool_v1.19.1.exe`（58,431,100 字节，SHA-256 `3ebcb37b5652576ca5ce92f91fae4b287cf196a616613b95b4cdd0c6ab36cbe8`）；`APP_VERSION = "1.19.1"`；`tools/publish_release.py` 的 TAG/EXE/FILES（+4 新测试 + 本报告）/说明已升到 v1.19.1。
+- **待发布**：需新 PAT（旧 token 已在聊天中出现，已建议作废）→ `printf 'protocol=https\nhost=github.com\nusername=x-access-token\npassword=<PAT>\n\n' | python tools/publish_release.py --token-stdin`；上传失败加 `--resume-upload`。发布后核对：资产 digest `sha256:3ebcb37b…ab36cbe8`、大小 58,431,100；Actions 对 main+tag 只跑 1 套且绿。
+
+## v1.19.0 发布与代码审查（2026-12-25，详见 `docs/20261225_v1.19.0_代码审查与下一步改进计划.md`）
+
+- **发布**：Git Data API 一次合并 v1.18.1~v1.19.0（81 文件，基于 `5fa8d7c8`），提交 `141e6dbe` → 修 CI 后 `9906fbe5`（tag 同步移动）；Release id 496982040；资产上传经 curl 完成（HTTP 201，245 KB/s，238 s），API digest 与本地 SHA-256 一致。
+- **CI 修复**：首次运行（`141e6dbe`）`setup-python@v5` 的 `cache: pip` 因仓库无 `requirements.txt` 直接失败；新增 `requirements.txt`（PySide6-Essentials / pyinstaller / pillow）+ `cache-dependency-path: requirements.txt`，`9906fbe5` 两次运行（main / tag）均 success（单测 + 28 张渲染 + 打包 exe + `--ffmpeg-test`）。
+- **发版脚本**：`publish_release.py` 上传超时 180→600 s（本地已改，待下次提交）；FILES 增 `requirements.txt` 与本审查报告；重跑不幂等（会重复建提交）留待修。
+- **代码审查发现（v1.19.1 待修）**：① `macro_script` 的 `text` 与 `condition(package_running)` 字符串直拼设备 shell（实测 `;`/`$()` 可注入）；② `text_visible` dump 失败会读旧 XML 假阳性；③ `Config.save` 非原子 + `load` 静默重置；④ `install` 未统一非 ASCII 暂存（含批量/回退远端名）；⑤ `ScrcpyRecorder` 推 jar / forward / pkill 用 `adb.serial` 而非显式 `serial`；⑥ scrcpy server `stdout=PIPE` 从不读取，长录有管道写满阻塞风险。P2：真投屏握手阻塞 UI、`drain_control` 异常留非阻塞 socket、`_feed` 无超时、CI main+tag 重复构建、依赖未锁版本、异常吞咽（216 处 `except Exception` / 131 处 `except: pass`）、GUI 测试缺口。
 
 ## v1.19.0 真投屏 + 自动化脚本 + 批量运维（2026-12-25，详见 `docs/20261225_v1.19.0_真投屏与自动化批量运维验收报告.md`）
 

@@ -3,6 +3,7 @@
 
 import os
 import json
+import shutil
 
 from pathlib import Path
 
@@ -80,16 +81,41 @@ class Config:
             fallback.mkdir(parents=True, exist_ok=True)
             return fallback / "config.json"
 
+    def _bak_path(self) -> Path:
+        return self.path.with_name(self.path.name + ".bak")
+
+    def _corrupt_path(self) -> Path:
+        return self.path.with_name("config.corrupt.json")
+
     def load(self):
+        """读取配置。解析失败先把坏文件备份为 config.corrupt.json，再尝试 .bak，最后回退默认值。"""
+        if not self.path.exists():
+            return
+        raw = None
         try:
-            if self.path.exists():
-                raw = json.loads(self.path.read_text(encoding="utf-8"))
-                for k, v in raw.items():
-                    if k in self.DEFAULTS:
-                        self.data[k] = v
-                self._migrate_legacy()
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                raise ValueError("配置根节点不是 JSON 对象")
         except Exception:
-            pass
+            raw = None
+            try:
+                shutil.copy2(self.path, self._corrupt_path())
+            except OSError:
+                pass
+            bak = self._bak_path()
+            if bak.exists():
+                try:
+                    cand = json.loads(bak.read_text(encoding="utf-8"))
+                    if isinstance(cand, dict):
+                        raw = cand
+                except Exception:
+                    raw = None
+        if raw is None:
+            return
+        for k, v in raw.items():
+            if k in self.DEFAULTS:
+                self.data[k] = v
+        self._migrate_legacy()
 
     def _migrate_legacy(self):
         """老配置一次性迁移（v1.14.1）。
@@ -113,12 +139,31 @@ class Config:
             self.save()
 
     def save(self):
+        """原子写配置：临时文件写完 fsync 后 os.replace 替换，旧文件留一份 .bak。
+
+        旧实现直接 write_text 覆盖：写到一半崩溃/断电会把 config.json 截断，
+        下次启动 load() 静默回退默认值，脚本、预设、已知设备全部丢失。
+        """
+        tmp = self.path.with_name(f"{self.path.name}.tmp{os.getpid()}")
         try:
-            self.path.write_text(
-                json.dumps(self.data, ensure_ascii=False, indent=2), encoding="utf-8"
-            )
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(self.data, ensure_ascii=False, indent=2))
+                fh.flush()
+                os.fsync(fh.fileno())
+            if self.path.exists():
+                try:
+                    shutil.copy2(self.path, self._bak_path())
+                except OSError:
+                    pass
+            os.replace(tmp, self.path)
+            return True
         except Exception:
-            pass
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            return False
 
     def __getitem__(self, k):
         return self.data.get(k, self.DEFAULTS.get(k))

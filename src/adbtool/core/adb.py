@@ -555,27 +555,69 @@ class AdbClient:
             return rc, out, (err + f"\n搬运到本地失败：{exc}").strip()
         return rc, out, err
 
-    def push(self, local: str, remote: str, timeout: int = 300):
-        """把本地文件推到设备端（非 ASCII 本地路径同样需要暂存中转）。"""
+    @staticmethod
+    def safe_remote_name(name: str) -> str:
+        """设备端文件名清洗：只保留 ASCII 安全字符（中文/空格等替换为 _）。
+
+        中文 APK 名（如「微信.apk」）推到 /data/local/tmp 或 pm install 时容易失败，
+        统一清洗为 ASCII；清洗后为空则回退 file.<原扩展名>。
+        """
+        base = Path(str(name or "")).name
+        stem, dot, ext = base.rpartition(".")
+        if not dot:
+            stem, ext = base, ""
+        safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("_")
+        safe_ext = re.sub(r"[^A-Za-z0-9]+", "", ext)
+        if not safe_stem:
+            safe_stem = "file"
+        return f"{safe_stem}.{safe_ext}" if safe_ext else safe_stem
+
+    def push(self, local: str, remote: str, timeout: int = 300, serial: str = ""):
+        """把本地文件推到设备端（非 ASCII 本地路径同样需要暂存中转）。
+
+        serial 为空时沿用 self.serial；显式传入则固定操作该设备（多设备互不干扰）。
+        """
+        prefix = ["-s", serial] if serial else self._s([])
         local_path = Path(local)
         if str(local_path).isascii():
-            return self.run(self._s(["push", local, remote]), timeout=timeout)
+            return self.run(prefix + ["push", local, remote], timeout=timeout)
         stage = _ascii_stage_path(local_path.suffix)
         try:
             shutil.copy2(str(local_path), str(stage))
         except OSError as exc:
             return 1, "", f"复制到暂存目录失败：{exc}"
         try:
-            return self.run(self._s(["push", str(stage), remote]), timeout=timeout)
+            return self.run(prefix + ["push", str(stage), remote], timeout=timeout)
         finally:
             try:
                 stage.unlink()
             except OSError:
                 pass
 
-    def install(self, apk: str, extra=()):
-        args = self._s(["install"] + list(extra) + [apk])
-        return self.run(args, timeout=600)
+    def install(self, apk: str, extra=(), serial: str = ""):
+        """安装 APK。非 ASCII 本地路径统一经纯 ASCII 暂存中转（Windows adb 限制）。"""
+        local = str(apk)
+        stage = None
+        if not local.isascii():
+            src = Path(local)
+            if not src.is_file():
+                return 1, "", f"APK 不存在：{local}"
+            stage = _ascii_stage_path(src.suffix or ".apk")
+            try:
+                shutil.copy2(local, str(stage))
+            except OSError as exc:
+                return 1, "", f"复制到暂存目录失败：{exc}"
+            local = str(stage)
+        prefix = ["-s", serial] if serial else self._s([])
+        args = prefix + ["install"] + list(extra) + [local]
+        try:
+            return self.run(args, timeout=600)
+        finally:
+            if stage is not None:
+                try:
+                    stage.unlink()
+                except OSError:
+                    pass
 
     def pm_install(self, remote_apk: str, extra=()):
         args = self._s(["shell", "pm", "install"] + list(extra) + [remote_apk])

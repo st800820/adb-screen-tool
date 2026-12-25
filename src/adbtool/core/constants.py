@@ -3,7 +3,7 @@
 
 
 APP_NAME = "ADB Screen Tool"
-APP_VERSION = "1.19.0"
+APP_VERSION = "1.19.1"
 APP_AUTHOR = "涛声依旧"
 APP_REPO = "https://github.com/st800820/adb-screen-tool"
 APP_FEEDBACK = f"{APP_REPO}/issues"

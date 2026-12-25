@@ -1,4 +1,10 @@
-# ADB Screen Tool 运行与打包依赖（GitHub Actions 的 setup-python pip 缓存按本文件哈希）
-PySide6-Essentials>=6.6
-pyinstaller>=6.0
-pillow>=10.0
+# ADB Screen Tool 运行与打包依赖（锁到 2026-12-25 实测版本，避免上游更新造成体积/行为漂移）
+# GitHub Actions 的 setup-python pip 缓存按本文件哈希；升级依赖时请先本地跑 tools/ci_check.py 与 build.py。
+PySide6-Essentials==6.9.3
+shiboken6==6.9.3
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.10
+altgraph==0.17.5
+pefile==2024.8.26
+pywin32-ctypes==0.2.3
+pillow==13.0.0

@@ -58,10 +58,39 @@ def screenshot_to(adb, serial, out_dir, stamp=None, timeout=40):
 
 
 def install_apk(adb, serial, apk, timeout=600):
-    """adb -s serial install -r apk；成功返回 Success 行，失败抛 RuntimeError。"""
+    """adb -s serial install -r apk；成功返回 Success 行，失败抛 RuntimeError。
+
+    优先复用 AdbClient.install（内部统一做非 ASCII 路径暂存与显式 serial）；
+    只实现 run 的最小 adb 替身则在本函数内自行暂存。
+    """
     if not Path(apk).is_file():
         raise RuntimeError(f"APK 不存在：{apk}")
-    rc, out, err = adb.run(["-s", serial, "install", "-r", str(apk)], timeout=timeout)
+    install_fn = getattr(adb, "install", None)
+    if callable(install_fn):
+        try:
+            rc, out, err = install_fn(apk, extra=["-r"], serial=serial)
+        except TypeError:
+            rc, out, err = install_fn(apk, extra=["-r"])
+    else:
+        src = str(apk)
+        tmp = None
+        if not src.isascii():
+            base = os.environ.get("TEMP") or os.environ.get("TMP") or "."
+            tmp = Path(base) / (f"adbtool_binstall_{os.getpid()}_"
+                                f"{int(time.time() * 1000)}{Path(src).suffix}")
+            try:
+                shutil.copy2(src, tmp)
+                src = str(tmp)
+            except OSError as exc:
+                raise RuntimeError(f"暂存失败：{exc}")
+        try:
+            rc, out, err = adb.run(["-s", serial, "install", "-r", src], timeout=timeout)
+        finally:
+            if tmp is not None:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
     text = (_text(out) + "\n" + _text(err)).strip()
     if rc != 0 or "Success" not in text:
         detail = " ".join(text.split())[:200] or f"返回码 {rc}"

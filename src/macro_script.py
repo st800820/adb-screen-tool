@@ -69,6 +69,16 @@ def _clean_name(text, default="未命名脚本"):
     return s[:60] or default
 
 
+def shell_quote(arg):
+    """把参数包成设备端 /system/bin/sh 的单个字面量（单引号 + '\\'' 转义）。
+
+    v1.19.1：旧实现只把空格换成 %s、单引号换成 \\'，`; & | $() \\` > <` 全部留给
+    设备端 shell 解释（实测 `abc; echo PWNED > /sdcard/x` 会真的执行）。单引号内
+    除单引号本身外没有任何元字符，单引号用 '\\'' 拼接即可安全传递任意文本。
+    """
+    return "'" + str(arg).replace("'", "'\\''") + "'"
+
+
 def normalize_step(step, index=0):
     """校验并规范化单个步骤；非法抛 ScriptError（带步骤序号）。"""
     where = f"第 {index + 1} 步"
@@ -89,6 +99,8 @@ def normalize_step(step, index=0):
             raise ScriptError(f"{where}：输入文本不能为空")
         if len(text) > 500:
             raise ScriptError(f"{where}：输入文本过长（最多 500 字符）")
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+            raise ScriptError(f"{where}：输入文本不能包含换行/制表符等控制字符")
         return {"op": "text", "text": text}
     if op == "wait":
         ms = _clamp_int(step.get("ms", 0), 0, 3_600_000, 0)
@@ -122,6 +134,8 @@ def normalize_step(step, index=0):
     value = str(step.get("value") or "").strip()
     if not value:
         raise ScriptError(f"{where}：条件值不能为空")
+    if check == "package_running" and not PKG_RE.match(value):
+        raise ScriptError(f"{where}：条件包名不合法（例如 com.example.app）")
     on_timeout = str(step.get("on_timeout") or "abort").strip().lower()
     if on_timeout not in ("abort", "continue"):
         on_timeout = "abort"
@@ -237,6 +251,9 @@ def screencap_png(adb, serial, timeout=40):
 
 def package_running(adb, serial, pkg):
     """应用进程是否在运行：先 pidof，取不到再退回 ps 扫描（老设备无 pidof）。"""
+    if not pkg or not PKG_RE.match(str(pkg)):
+        # 纵深防御：包名会拼进设备端 shell 命令，不合法直接按未运行处理
+        return False
     out = ""
     try:
         out = adb.shell_on(serial, f"pidof {pkg}", timeout=10) or ""
@@ -262,14 +279,28 @@ def package_running(adb, serial, pkg):
     return False
 
 
+UI_DUMP_REMOTE = "/sdcard/adbtool_ui.xml"
+
+
 def text_visible(adb, serial, value):
-    """界面层级（uiautomator dump）里是否出现指定文本；任何异常按未出现处理。"""
+    """界面层级（uiautomator dump）里是否出现指定文本；任何异常按未出现处理。
+
+    v1.19.1：dump 前先删旧文件，dump 报错立即判 False，且要求读到的是
+    <hierarchy> 文档 —— 旧实现 dump 失败时仍 cat 上一次的残留 XML，会把
+    旧界面里的文本误判为「已出现」。
+    """
     if not value:
         return False
     try:
-        adb.shell_on(serial, "uiautomator dump /sdcard/adbtool_ui.xml", timeout=25)
-        xml = adb.shell_on(serial, "cat /sdcard/adbtool_ui.xml", timeout=20) or ""
+        adb.shell_on(serial, f"rm -f {UI_DUMP_REMOTE}", timeout=10)
+        out = adb.shell_on(serial, f"uiautomator dump {UI_DUMP_REMOTE}", timeout=25) or ""
+        low = out.lower()
+        if "dumped to" not in low and "error" in low:
+            return False
+        xml = adb.shell_on(serial, f"cat {UI_DUMP_REMOTE}", timeout=20) or ""
     except Exception:
+        return False
+    if "<hierarchy" not in xml:
         return False
     return value in xml
 
@@ -316,6 +347,14 @@ def run_script(adb, script, serial, *, stop_event=None, log=None,
     log(event: dict) 事件：type = start / step_start / step_done / step_fail / info / done，
     附带 index、op、detail、total 等字段。
     """
+    # 纵深防御：无论调用方是否已校验，入口统一重新 normalize（拒绝非法包名/控制字符等）
+    try:
+        script = normalize_script(script)
+    except ScriptError as exc:
+        raw_steps = script.get("steps") if isinstance(script, dict) else None
+        return {"ok": False, "executed": 0,
+                "total": len(raw_steps) if isinstance(raw_steps, list) else 0,
+                "error": str(exc), "stopped": False, "screenshots": []}
     steps = script.get("steps") or []
     total = len(steps)
     shots = []
@@ -354,8 +393,9 @@ def run_script(adb, script, serial, *, stop_event=None, log=None,
                     emit("done", detail="已停止", ok=False)
                     return result(False, "已手动停止", stopped=True)
             elif op == "text":
-                safe = step["text"].replace(" ", "%s").replace("'", "\\'")
-                adb.shell_on(serial, f"input text {safe}", timeout=20)
+                # input text 把 %s 当空格；单引号包裹交给 shell 时元字符全部字面量传递
+                safe = step["text"].replace(" ", "%s")
+                adb.shell_on(serial, f"input text {shell_quote(safe)}", timeout=20)
             elif op == "wait":
                 if not _sleep_ms(step["ms"], stop_event, sleep):
                     emit("done", detail="已停止", ok=False)

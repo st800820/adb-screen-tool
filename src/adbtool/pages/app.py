@@ -506,7 +506,7 @@ class AppPage(BasePage):
                 if rc != 0:
                     # 回退：push 到设备临时目录再 pm install（规避 Android 10+ 的 /sdcard 限制）
                     try:
-                        remote = f"/data/local/tmp/{Path(apk).name}"
+                        remote = f"/data/local/tmp/{self.adb.safe_remote_name(Path(apk).name)}"
                         self.adb.shell("mkdir -p /data/local/tmp")
                         prc, pout, perr = self.adb.push(apk, remote, timeout=600)
                         if prc == 0:
@@ -598,7 +598,7 @@ class AppPage(BasePage):
         def job():
             adb = self.adb
             mkdir = adb.shell(f"mkdir -p {remote_dir}")
-            remote_apk = f"{remote_dir}/{Path(apk).name}"
+            remote_apk = f"{remote_dir}/{adb.safe_remote_name(Path(apk).name)}"
             rc, out, err = adb.push(apk, remote_apk, timeout=600)
             if rc != 0:
                 raise AdbError(f"推送失败：{(err or out).strip()[:200]}")

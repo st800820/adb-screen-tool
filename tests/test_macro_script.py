@@ -20,6 +20,7 @@ class FakeAdb:
         self.screen_xml = '<hierarchy><node text="设置"/></hierarchy>'
         self.launch_ok = True
         self.pidof_broken = False
+        self.dump_error = False
 
     def shell_on(self, serial, cmd, timeout=30):
         self.cmds.append((serial, cmd))
@@ -33,6 +34,8 @@ class FakeAdb:
             lines += [f"u0_a1 1234 {p}" for p in sorted(self.running)]
             return "\n".join(lines)
         if cmd.startswith("uiautomator dump"):
+            if self.dump_error:
+                return "ERROR: could not get idle state."
             return "UI hierchary dumped to: /sdcard/adbtool_ui.xml"
         if cmd.startswith("cat /sdcard/adbtool_ui.xml"):
             return self.screen_xml
@@ -78,6 +81,28 @@ class NormalizeTests(unittest.TestCase):
         cond2 = ms.normalize_step({"op": "condition", "check": "package_running",
                                    "value": "com.foo", "on_timeout": "whatever"})
         self.assertEqual(cond2["on_timeout"], "abort")
+
+    def test_text_rejects_control_chars(self):
+        for bad in ("a\nb", "a\tb", "x\x00y", "a\rb"):
+            with self.assertRaises(ms.ScriptError) as cm:
+                ms.normalize_step({"op": "text", "text": bad})
+            self.assertIn("控制字符", str(cm.exception))
+
+    def test_package_running_value_must_be_package(self):
+        for bad in ("com.foo; id", "com.foo && reboot", "$(reboot)", "com.foo bar", "com"):
+            with self.assertRaises(ms.ScriptError) as cm:
+                ms.normalize_step({"op": "condition", "check": "package_running",
+                                   "value": bad})
+            self.assertIn("包名不合法", str(cm.exception))
+        ok = ms.normalize_step({"op": "condition", "check": "package_running",
+                                "value": "com.foo"})
+        self.assertEqual(ok["value"], "com.foo")
+
+    def test_shell_quote(self):
+        self.assertEqual(ms.shell_quote("abc"), "'abc'")
+        self.assertEqual(ms.shell_quote("a'b"), "'a'\\''b'")
+        self.assertEqual(ms.shell_quote("x; $(reboot) `id` | cat > /x"),
+                         "'x; $(reboot) `id` | cat > /x'")
 
     def test_normalize_script(self):
         s = ms.normalize_script({"name": "  ", "steps": [{"op": "key", "code": "HOME"}]})
@@ -154,6 +179,26 @@ class ConditionTests(unittest.TestCase):
         self.assertTrue(ms.package_running(adb, "S", "com.foo"))
         self.assertFalse(ms.package_running(adb, "S", "com.bar"))
 
+    def test_package_running_rejects_injection_without_shell(self):
+        adb = FakeAdb()
+        self.assertFalse(ms.package_running(adb, "S", "com.foo; id"))
+        self.assertFalse(ms.package_running(adb, "S", "$(reboot)"))
+        self.assertEqual(adb.cmds, [])
+
+    def test_text_visible_dump_failure_does_not_read_stale_xml(self):
+        adb = FakeAdb()
+        adb.dump_error = True
+        self.assertFalse(ms.check_condition(adb, "S", "text_visible", "设置"))
+        cmds = [c for _s, c in adb.cmds]
+        self.assertEqual(cmds[0], "rm -f /sdcard/adbtool_ui.xml")
+        self.assertTrue(cmds[1].startswith("uiautomator dump "))
+        self.assertFalse(any(c.startswith("cat ") for c in cmds))
+
+    def test_text_visible_requires_hierarchy_document(self):
+        adb = FakeAdb()
+        adb.screen_xml = "cat: /sdcard/adbtool_ui.xml: No such file or directory"
+        self.assertFalse(ms.check_condition(adb, "S", "text_visible", "设置"))
+
     def test_screencap_png(self):
         adb = FakeAdb()
         self.assertTrue(ms.screencap_png(adb, "S").startswith(b"\x89PNG"))
@@ -190,8 +235,8 @@ class RunScriptTests(unittest.TestCase):
             self.assertTrue(shot.read_bytes().startswith(b"\x89PNG"))
         cmds = [c for _s, c in adb.cmds]
         self.assertIn("input keyevent DPAD_DOWN", cmds)
-        self.assertIn("input text hello%sworld", cmds)
-        self.assertIn("input text a%sb\\'c", cmds)
+        self.assertIn("input text 'hello%sworld'", cmds)
+        self.assertIn("input text 'a%sb'\\''c'", cmds)
         self.assertIn("input tap 100 200", cmds)
         self.assertIn("input swipe 1 2 30 40 300", cmds)
         self.assertTrue(any(c.startswith("monkey -p com.foo") for c in cmds))
@@ -280,6 +325,37 @@ class RunScriptTests(unittest.TestCase):
         res = ms.run_script(adb, s, "SER", stop_event=stop, log=log)
         self.assertLess(time.time() - t0, 3.0)
         self.assertTrue(res["stopped"])
+        self.assertEqual(adb.cmds[0][1], "input keyevent HOME")
+
+    def test_text_metacharacters_are_single_quoted(self):
+        adb = FakeAdb()
+        payloads = ["abc; echo PWNED > /sdcard/x", "$(reboot)", "`id`", 'a"b&c|d',
+                    "x && y || z"]
+        steps = [{"op": "text", "text": p} for p in payloads]
+        res = ms.run_script(adb, {"name": "inj", "steps": steps}, "SER")
+        self.assertTrue(res["ok"], res)
+        cmds = [c for _s, c in adb.cmds]
+        self.assertEqual(len(cmds), len(payloads))
+        for payload, cmd in zip(payloads, cmds):
+            self.assertTrue(cmd.startswith("input text '"), cmd)
+            self.assertTrue(cmd.endswith("'"), cmd)
+            # 单引号包裹后 shell 不再解释元字符：还原转义后内部不含裸单引号
+            inner = cmd[len("input text '"):-1].replace("'\\''", "")
+            self.assertNotIn("'", inner)
+            self.assertEqual(inner.replace("%s", " "), payload)
+
+    def test_run_script_renormalizes_raw_script(self):
+        adb = FakeAdb()
+        raw = {"steps": [{"op": "condition", "check": "package_running",
+                          "value": "com.foo; id"}]}
+        res = ms.run_script(adb, raw, "SER")
+        self.assertFalse(res["ok"])
+        self.assertIn("包名不合法", res["error"])
+        self.assertEqual(adb.cmds, [])
+        # 未经 normalize 的合法脚本入口自动补默认值并执行
+        raw2 = {"name": "raw", "steps": [{"op": "key", "code": "home"}]}
+        res2 = ms.run_script(adb, raw2, "SER")
+        self.assertTrue(res2["ok"], res2)
         self.assertEqual(adb.cmds[0][1], "input keyevent HOME")
 
     def test_log_callback_errors_are_ignored(self):
