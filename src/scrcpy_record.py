@@ -58,6 +58,10 @@ class ScrcpyError(RuntimeError):
 class ScrcpyRecorder:
     """通过 scrcpy server 录制设备画面为 H.264 裸流或 MP4（可选音频）。"""
 
+    # True = 同时开控制通道（视频 socket 之后 server 会 accept 一条控制 socket）；
+    # ScrcpyMirror 用它做鼠标直控，录制器不需要。
+    CONTROL = False
+
     def __init__(self, adb, serial: str, jar_path: Path):
         self.adb = adb
         self.serial = serial
@@ -86,6 +90,12 @@ class ScrcpyRecorder:
         self.video_frames = 0     # 最终写入 mux 的视频帧数（含平滑补帧）
         self.keyframes = 0        # 其中被标记为关键帧（IDR）的数量
         self._streams = None      # mp4 收流解析状态（跨 pump 调用保持，半包不丢）
+        self.eof = False          # 视频流已结束/失配（收流循环据此退出）
+
+    @property
+    def live_frames(self):
+        """录制进行中已封装的视频帧数（供界面实时判断画面静止/编码器欠载）。"""
+        return len(self._mux._pts) if self._mux is not None else 0
 
     # ---------- 准备 ----------
     def push_server(self):
@@ -114,10 +124,12 @@ class ScrcpyRecorder:
         self.smooth = smooth      # 停止时是否做「空洞填充+CFR」平滑重采样
         self.audio_active = False
         self.audio_note = ""
-        self._out_path = Path(out_path)
+        # out_path 可为 None（仅子类 ScrcpyMirror 用：不解封装、只喂解码器）
+        self._out_path = Path(out_path) if out_path is not None else None
         self._mux = None
         self._streams = None
         self.stream_error = None
+        self.eof = False
         self.video_frames = 0
         self.keyframes = 0
         self.push_server()
@@ -138,7 +150,7 @@ class ScrcpyRecorder:
             f"audio={str(audio).lower()}",
             "audio_codec=aac",
             "video=true",
-            "control=false",
+            f"control={str(self.CONTROL).lower()}",
             "tunnel_forward=true",
             "send_dummy_byte=true",
             f"max_size={max_size}",
@@ -158,6 +170,7 @@ class ScrcpyRecorder:
         self._frames = 0
         self._audio_frames = 0
         self._skipped = 1
+        self._after_video_connect()
         if mode == "raw":
             self._file = open(self._out_path, "wb")
         else:
@@ -205,11 +218,7 @@ class ScrcpyRecorder:
         if codec != "h264":
             raise ScrcpyError(f"非 H.264 码流：{codec}")
         self.width, self.height = struct.unpack(">II", meta[4:12])
-        self._mux = H264Mp4Muxer(
-            self.width, self.height, spool_dir=self._out_path.parent)
-        self._t0 = time.time()
-        self._streams = {"v": {"sock": self.sock, "buf": bytearray(),
-                               "want": 12, "kind": "header"}}
+        self._after_meta()
 
         if self.audio_sock is not None:
             head = extra + (self._recv_exact(self.audio_sock, 4 - len(extra), stall=8) or b"")
@@ -221,6 +230,24 @@ class ScrcpyRecorder:
                 raise ScrcpyError("scrcpy 音频致命错误（设备拒绝启动）")
             else:
                 self.audio_active = True
+
+    def _after_video_connect(self):
+        """视频 socket 连通后的钩子（此时 server 正等待 accept 后续 socket）。
+
+        录制器：无后续 socket（audio 在 _handshake_meta 里连）；
+        ScrcpyMirror：CONTROL=True，在这里连控制 socket。
+        """
+
+    def _after_meta(self):
+        """拿到 codec meta（self.width/self.height）后的初始化。
+
+        录制器：建 MP4 muxer 与收流解析状态；ScrcpyMirror 覆写为「起 ffmpeg 解码」。
+        """
+        self._mux = H264Mp4Muxer(
+            self.width, self.height, spool_dir=self._out_path.parent)
+        self._t0 = time.time()
+        self._streams = {"v": {"sock": self.sock, "buf": bytearray(),
+                               "want": 12, "kind": "header"}}
 
     def _drop_audio(self, note: str):
         """音频不可用：关闭音频 socket，视频继续。"""
@@ -319,6 +346,7 @@ class ScrcpyRecorder:
                                     pass
                                 streams.pop("a", None)
                                 continue
+                            self.eof = True
                             return self._bytes  # 视频结束
                         st["buf"] += chunk
                         self._feed_stream(key, st, streams, sel)
@@ -327,6 +355,7 @@ class ScrcpyRecorder:
                 except ScrcpyError as exc:
                     # 视频流中途失配：停止收流，保留已完成部分（stop 时尽力封装）
                     self.stream_error = str(exc)
+                    self.eof = True
                     return self._bytes
         finally:
             try:
@@ -373,16 +402,29 @@ class ScrcpyRecorder:
                 if key == "v":
                     self._frames += 1
                     if pts_raw & _FLAG_CONFIG:
-                        self._mux.set_config(payload)
+                        self._on_video_config(payload)
                     else:
-                        self._mux.add_frame(pts_raw & _PTS_MASK, payload,
-                                            key=bool(pts_raw & _FLAG_KEY))
+                        self._on_video_frame(pts_raw & _PTS_MASK, payload,
+                                             bool(pts_raw & _FLAG_KEY))
                 else:
                     self._audio_frames += 1
                     if pts_raw & _FLAG_CONFIG:
-                        self._mux.set_audio_config(payload)
+                        self._on_audio_config(payload)
                     else:
-                        self._mux.add_audio_frame(pts_raw & _PTS_MASK, payload)
+                        self._on_audio_frame(pts_raw & _PTS_MASK, payload)
+
+    # ---------- 帧去向钩子（默认写入 muxer；ScrcpyMirror 覆写为喂 ffmpeg） ----------
+    def _on_video_config(self, payload):
+        self._mux.set_config(payload)
+
+    def _on_video_frame(self, pts, payload, key):
+        self._mux.add_frame(pts, payload, key=key)
+
+    def _on_audio_config(self, payload):
+        self._mux.set_audio_config(payload)
+
+    def _on_audio_frame(self, pts, payload):
+        self._mux.add_audio_frame(pts, payload)
 
     # ---------- 停止 ----------
     def stop(self):

@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""发布 ADB Screen Tool v1.18.0 到 GitHub（走 REST API，绕开 git 传输层被代理阻断的问题）。
+"""发布 ADB Screen Tool v1.19.0 到 GitHub（走 REST API，绕开 git 传输层被代理阻断的问题）。
+
+上一 GitHub Release 为 v1.18.0；本版发布说明合并 v1.18.1（长按连发 / 录制增强）+
+v1.18.2（应用详情 / 系统工具集）+ v1.18.3（P2 工程拆分 + CI）+ v1.19.0（真投屏 / 自动化脚本 / 批量运维）。
 
 流程：
-  1. 从本地 Git 凭据管理器取出 github.com 的 PAT（只在内存中出现，不落盘、不入 argv）
+  1. 从 stdin 管道读 github.com 的 PAT（只在内存中出现，不落盘、不入 argv）
   2. Git Data API：blobs → tree → commit → 更新 main 分支 → 打 tag
   3. 创建 Release 并上传 exe 资产
   4. 用 API 资产 digest 回验 SHA256 与本地一致
 
-用法： python tools/publish_release.py
+用法： printf 'protocol=https\nhost=github.com\nusername=x-access-token\npassword=<PAT>\n\n' | python tools/publish_release.py --token-stdin
 """
 import base64
 import hashlib
@@ -20,15 +23,30 @@ import urllib.request
 
 OWNER = "st800820"
 REPO = "adb-screen-tool"
-TAG = "v1.18.0"
+TAG = "v1.19.0"
 API = f"https://api.github.com/repos/{OWNER}/{REPO}"
 UPLOAD = f"https://uploads.github.com/repos/{OWNER}/{REPO}/releases"
 
 PROJECT = os.environ.get("PUBLISH_PROJECT",
                          r"E:\workboddy工作空间\7.运行项目\ADB截屏")
 EXE = os.environ.get("PUBLISH_EXE",
-                     os.path.join(PROJECT, "output", "ADB_Screen_Tool_v1.18.0.exe"))
+                     os.path.join(PROJECT, "output", "ADB_Screen_Tool_v1.19.0.exe"))
 ASSET_NAME = "ADB_Screen_Tool.exe"
+
+
+def _pkg_files():
+    """自动纳入 src/adbtool/ 包下全部 .py（v1.18.3 起主源码为包，不再手工维护清单）。"""
+    root = os.path.join(PROJECT, "src", "adbtool")
+    out = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
+        for fn in sorted(filenames):
+            if not fn.endswith(".py"):
+                continue
+            rel = os.path.relpath(os.path.join(dirpath, fn), PROJECT).replace(os.sep, "/")
+            out.append((rel, rel, "100644"))
+    return out
+
 
 # (本地相对路径, 远端相对路径, 模式)。
 # 注意：v1.15.0 已移除含真实设备/网络标识的 README 截图，绝不重新上传 assets/screenshots；
@@ -39,15 +57,26 @@ FILES = [
     ("build.py", "build.py", "100755"),
     ("DECISIONS.md", "docs/development/DECISIONS.md", "100644"),
     ("RISKS.md", "docs/development/RISKS.md", "100644"),
+    (".github/workflows/ci.yml", ".github/workflows/ci.yml", "100644"),
     ("src/adbtool.py", "src/adbtool.py", "100644"),
+    *_pkg_files(),
     ("src/app_filter.py", "src/app_filter.py", "100644"),
     ("src/applabel.py", "src/applabel.py", "100644"),
+    ("src/batch_ops.py", "src/batch_ops.py", "100644"),
+    ("src/macro_script.py", "src/macro_script.py", "100644"),
     ("src/mp4merge.py", "src/mp4merge.py", "100644"),
     ("src/mp4mux.py", "src/mp4mux.py", "100644"),
+    ("src/scrcpy_mirror.py", "src/scrcpy_mirror.py", "100644"),
     ("src/scrcpy_record.py", "src/scrcpy_record.py", "100644"),
     ("src/scrcpy_touch.py", "src/scrcpy_touch.py", "100644"),
+    ("tests/test_app_detail_parse.py", "tests/test_app_detail_parse.py", "100644"),
     ("tests/test_app_filter.py", "tests/test_app_filter.py", "100644"),
+    ("tests/test_batch_ops.py", "tests/test_batch_ops.py", "100644"),
+    ("tests/test_macro_script.py", "tests/test_macro_script.py", "100644"),
     ("tests/test_mp4mux_smoothing.py", "tests/test_mp4mux_smoothing.py", "100644"),
+    ("tests/test_scrcpy_mirror_units.py", "tests/test_scrcpy_mirror_units.py", "100644"),
+    ("tests/test_strict_mp4.py", "tests/test_strict_mp4.py", "100644"),
+    ("tests/test_system_tools_parse.py", "tests/test_system_tools_parse.py", "100644"),
     ("docs/03_UI设计说明.md", "docs/03_UI设计说明.md", "100644"),
     ("docs/quality-roadmap.md", "docs/quality-roadmap.md", "100644"),
     ("docs/scrcpy集成方案.md", "docs/scrcpy集成方案.md", "100644"),
@@ -57,74 +86,99 @@ FILES = [
      "docs/20261223_v1.17.1_电视真机测试报告与改进规划.md", "100644"),
     ("docs/20261224_v1.18.0_P0验收报告.md",
      "docs/20261224_v1.18.0_P0验收报告.md", "100644"),
+    ("docs/20261224_v1.18.1_P1验收报告.md",
+     "docs/20261224_v1.18.1_P1验收报告.md", "100644"),
+    ("docs/20261225_v1.18.1_74设备验证报告.md",
+     "docs/20261225_v1.18.1_74设备验证报告.md", "100644"),
+    ("docs/20261225_v1.18.2_P1后两项验收报告.md",
+     "docs/20261225_v1.18.2_P1后两项验收报告.md", "100644"),
+    ("docs/20261225_v1.18.3_P2工程拆分与CI验收报告.md",
+     "docs/20261225_v1.18.3_P2工程拆分与CI验收报告.md", "100644"),
+    ("docs/20261225_v1.19.0_真投屏与自动化批量运维验收报告.md",
+     "docs/20261225_v1.19.0_真投屏与自动化批量运维验收报告.md", "100644"),
     ("assets/app.ico", "assets/app.ico", "100644"),
     ("assets/app-logo.png", "assets/app-logo.png", "100644"),
     ("assets/app-logo-full.png", "assets/app-logo-full.png", "100644"),
     ("assets/app-wordmark.png", "assets/app-wordmark.png", "100644"),
     ("assets/scrcpy-server.jar", "assets/scrcpy-server.jar", "100644"),
     ("assets/make_icon.py", "assets/make_icon.py", "100755"),
+    ("tools/ci_check.py", "tools/ci_check.py", "100755"),
     ("tools/publish_release.py", "tools/publish_release.py", "100755"),
     ("tools/render_shots.py", "tools/render_shots.py", "100755"),
 ]
 DELETES = ()
 
 COMMIT_MESSAGE = (
-    "feat(v1.18.0): 界面系统化与首页仪表盘 + Android 6 电视真机测试 11 项修复 + "
-    "P0 四项（设备列表页 / 文件管理独立页 / 存储健康与固件备份独立页 / 日志服务一键修复）"
+    "feat(v1.19.0): 真投屏/自动化脚本/批量运维；含 v1.18.1 长按连发与录制增强、"
+    "v1.18.2 应用详情与系统工具集、v1.18.3 工程拆分与 CI"
 )
 
-RELEASE_BODY = """## v1.18.0
+RELEASE_BODY = """## v1.19.0
 
-**界面系统化 + 电视真机全功能实测修复 + P0 四大硬功能补齐**。单文件、免安装、内置 adb，约 55.6 MB。
-（本版涵盖 v1.15.0～v1.18.0 的全部累积改动；上一 GitHub Release 为 v1.14.2。）
+**真投屏 / 自动化脚本 / 批量运维**，并合并 v1.18.1 ~ v1.18.3 的全部改动。
+单文件、免安装、内置 adb 与 ffmpeg，约 55.7 MB。
+（上一 GitHub Release 为 v1.18.0；本版涵盖 v1.18.1 + v1.18.2 + v1.18.3 + v1.19.0。）
 
-### 一、界面系统化（v1.17.0）
+### 一、真投屏（视频流镜像，v1.19.0）
 
-- 新增**首页仪表盘**：实时画面预览 + CPU/内存/温度/存储四环 + 设备摘要 + 5×2 快捷宫格。
-- 统一 `PageHeader` / `EmptyState` / `CollapsibleSection` / `RingGauge` / `StatusChip` 设计令牌；
-  录制、应用、远控、诊断四页布局重构，设备信息改分组头卡，深色模式补齐。
-- 侧栏随 v1.18.0 扩至 **14 项**，1080×690 窗口全部露出无重叠。
+- 远程控制新增「真投屏」：scrcpy 2.4 H.264 视频流 → 内置 ffmpeg 软解 → 实时画面（`QImage`），
+  与「触控镜像」（screencap 轮询约 0.8 s/帧）并列；不落盘、不新增依赖。
+- 画质三档：流畅 640 / 3 Mbps / 24 fps、标准 960 / 5 Mbps / 30 fps、清晰 1280 / 8 Mbps / 30 fps，切换即重连。
+- 鼠标直控（默认开）：画面内点击 = 点按、拖拽 = 滑动，走同一 scrcpy 会话的控制通道；失败回退 adb input。
+- 修正 scrcpy 2.4 触控消息：旧实现 38 字节截断成 32 字节、pressure 之后字段错位；
+  现与 `ControlMessageReader` 逐字段对齐（DOWN pressure=0xFFFF/actionButton=1/buttons=1，MOVE pressure=0xFFFF/actionButton=0，UP 全 0）。
+- 修正坐标空间：server 按消息里的 `screenWidth/screenHeight` 把坐标映射回物理像素，
+  真投屏改为发送视频空间坐标 + 编码尺寸（此前点按落点被放大 2 倍）；
+  以 `pointer_location` 叠加层验证 tap(522,326) → 设备收到 X 522.9 / Y 325.9。
 
-### 二、Android 6 电视盒子真机测试修复（v1.17.1）
+### 二、自动化脚本（v1.19.0）
 
-被测设备 BAOFENG_TV MST_6A838（Android 6 / SDK 23 / 1920×1080 / 无电池 / toolbox `su 0`）。
+- 远程控制「自动化」Tab 升级为脚本：8 种步骤——按键、输入文本、等待、点击、滑动、启动应用、截屏、条件等待。
+- 条件等待三种判据：前台 Activity 包含、应用进程在运行、屏幕出现文本（uiautomator）；超时可选中止或继续。
+- 录制：录制期间遥控器按键 / 文本推送、真投屏 / 触控镜像里的点击与滑动自动记入步骤，间隔 ≥700 ms 自动补等待。
+- 回放：后台线程执行，逐步高亮 + 进度，可随时停止；截屏步骤落 `保存目录/script_shots/`。
+- 脚本管理：新建 / 重命名 / 删除、步骤插入 / 编辑 / 上移 / 下移 / 删除、JSON 导入导出（重名自动加序号、非法文件拦截）。
+- 旧版按键宏首次进入时自动迁移为脚本。
 
-- **录制平滑补帧重写**：旧实现复制压缩 P 帧样本产生非法 H.264（ffmpeg 报 47–96 条
-  `illegal short term buffer state`）；改为**只重排 PTS**（`step=span/n`），码流不动，错误降为 **0**。
-- **静屏与时长对齐**：`pad_to` 只延长尾帧 stts；修正 scrcpy 非零 PTS 原点（≈3.9e10 µs）；
-  `rec.start()` 返回后重置计时，5 s 任务成片 5.1 s。
-- **录制稳定性**：收流解析状态跨 `pump()` 保持（修半帧错位/「视频帧头异常」）；
-  NAL type 5 判关键帧、`stss` 至少 1 条；长边 800 配置默认与迁移修复（旧值 `"800"` 永不匹配下拉）。
-- **老盒子兼容**：`_is_root` 三模式（shell / `su -c` / `su 0`）；eMMC 容量回退 `mmcblk0/size`；
-  无电池设备电池与温度显示「—」；**不再调用会永久卡死 logd 的 `logcat -c`**。
-- **自检可信度**：`_check_record` 顶层 box 遍历 + 帧数/时长判断，screenrecord 空壳时自动
-  按默认参数用 scrcpy 复验；`cli_check` 参数解析与异常落盘报告加固。
+### 三、批量运维（v1.19.0）
 
-### 三、P0 四项（v1.18.0）
+- 设备列表页头部新增「批量运维」：勾选多台在线设备并行执行——批量截屏、批量安装 APK（`install -r`）、
+  批量推送文件（默认 `/sdcard/Download`，非 ASCII 本地路径自动中转）、批量采集日志（附设备型号 / 厂商 / Android 版本）。
+- 逐台显示状态、结果路径与耗时；文件名自动清洗序列号（`192.168.76.74:5555` → `192.168.76.74_5555`），重名自动递增。
 
-| 功能 | 说明 |
-|---|---|
-| **设备列表页** | 在线设备卡片（型号/在线态/当前高亮/一键切换）、最近连接重连、手动 IP+端口、无线配对与扫描入口 |
-| **文件管理独立页** | 本地/设备双栏 + 串行任务队列；上传/下载/新建目录/重命名/删除（二次确认）、路径穿越防护、中文名 ASCII 中转 |
-| **存储健康 / 固件备份独立页** | eMMC 寿命/容量/CID、分区表与过滤、dd 备份 + `.img.sha256`、恢复分区（默认禁用，须二次确认与大小校验）、导出报告 |
-| **日志服务一键修复** | 采集 12 s 无输出时提示并高亮「重启日志服务」，按 root 三模式执行 `stop logd; sleep 1; start logd` 并自动重采 |
+### 四、P2 工程拆分 + CI（v1.18.3）
 
-顺带修复：`_parse_ls_line` 补 Android 6 toolbox **7 字段** `ls -la` 格式（旧实现把时间前缀当文件名，
-老文件面板同受影响）；`only_new` 加 `logcat -T 50` 尾部跟随 + `_since` 用设备端 `date +%s`
-（修 10.7 万行旧缓冲导致 0 行）；dd 按分区大小动态超时（修 1600 MB cache 分区 60 s 超时残留）。
+- `src/adbtool.py` 15,662 行单文件拆为 `src/adbtool/` 包（`core/` 12 模块、`ui/` 3、`pages/` 15、`app.py`、`cli.py`）+ 23 行入口薄壳；
+  AST + symtable 自动拆分，拆分前后 28 张离屏渲染逐像素对比等价（26/28 完全一致，2 张仅差动态时间与光标闪烁相位）。
+- 新增 `.github/workflows/ci.yml`：每次 push / PR 跑语法编译 + 单元测试 + 亮/暗 28 张渲染，非 PR 再打包 exe 并跑 `--ffmpeg-test`；
+  本地等价脚本 `tools/ci_check.py`。
 
-### 四、验证
+### 五、应用详情 / 权限 + 系统工具集（v1.18.2）
 
-- CLI 真机套件 **538/538**、GUI 离屏套件 **31/31**、P0 专项真机 GUI **28/28**、单元测试 **8/8**。
-- `--render` 14 页 × 1080×690 亮/暗（源码与 exe）全过。
-- exe 冒烟全 EXIT=0：`--check --with-record` scrcpy 复验 78 帧 / 5.4 s / 1 关键帧；
-  `--scrcpy-test 6 mp4` 6.10 s / 72 帧 / max_gap 0.08 s；`--ffmpeg-test`、`--selftest-net` [OK]。
+- 应用管理「应用详情」：只读解析 `dumpsys package`，概要 12 项（版本 / SDK / 签名 / ABI / 路径等）+ 权限清单（约 70 条中文说明、安装时 / 运行时 / 未授予、✓ 已授予），可复制摘要、导出 TXT、跳转系统应用信息。
+- 远程控制「系统工具集」：分辨率与 DPI 应用 / 重置、动画缩放（含恢复 1x）、默认桌面、时区、预装应用停用 / 启用；每次修改自动回读校验。
 
-### 五、已知限制
+### 六、方向键长按连发 + 录制增强（v1.18.1）
 
-- 内部音频捕获仅 Android 11+（系统限制）；低于 Android 11 的设备录制页自动禁用并说明。
-- Android 6 老盒子设备端 `screenrecord` 输出不可用，默认走内嵌 scrcpy 引擎。
-- 固件分区恢复具有高风险，默认禁用，仅在勾选风险确认并二次弹窗后可用。
+- 方向键按住 400 ms 后每 120 ms 重发，松开 / 移出 / 切页 / 断连即停；后台单线程队列串行发键，不卡界面。
+- 录制连续 2 s 无新帧提示「画面静止 / 编码器欠载」；录制完成自动做严格 MP4 容器校验与 ffmpeg 全片解码校验并标注。
+
+### 七、验证
+
+- 单元测试 **59/59**（新增脚本执行器 17、批量原语 7、触控消息布局与坐标换算 12；另有应用详情 5、系统工具 6 等）。
+- 真机端到端（Z93A，Android 11，1920×1080，未 root）**44/44**：真投屏 13 + 自动化脚本 23 + 批量运维 8；
+  9 步脚本回放 12.45 s 落 2 张 PNG；批量截屏 3.8 s、推送 0.62 s 回读一致。
+- 双设备（USB 小米 Android 14 + 网络 Z93A）批量截屏 2/2、日志 2/2。
+- exe 冒烟：`--render` 亮/暗各 14 张、`--check --with-record`（截屏 2.47 MB；screenrecord 2 帧 / 5.0 s）、
+  `--scrcpy-test 6 mp4`（6.10 s / 54 帧 / 8.9 fps / max_gap 0.11 s）、`--ffmpeg-test`、`--selftest-net` 全过。
+
+### 八、已知限制
+
+- 真投屏帧率取决于设备编码器与网络（弱盒子实测 8~15 fps）；静止画面编码器不重复出帧属正常；ffmpeg 为软解，低端机 CPU 占用偏高。
+- 同设备「同时录制 + 真投屏」未验证，建议分开使用。
+- 脚本 `input text` 仅支持 ASCII；`text_visible` 依赖 uiautomator（视频类全屏界面可能取不到文本节点）；脚本绑定当前连接设备。
+- 批量安装要求同一 APK 与所有选中设备 ABI 兼容；批量日志依赖设备 logd（个别机型 logd 无输出，仅落头部说明）。
+- 内部音频捕获仅 Android 11+ 且取决于厂商系统；录制页按设备能力禁用并说明。
 
 > 本软件仅用于自有设备的运维与调试；使用者需自行确保操作符合所在组织的合规要求。
 """

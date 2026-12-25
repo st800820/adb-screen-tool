@@ -1039,3 +1039,113 @@ scrcpy（内嵌 server 实测行为）**帧头 u64 的最高两位是标志位**
 exe 冒烟 82.7 s 全过；产物 `output/ADB_Screen_Tool_v1.18.0.exe`（55.6 MB，
 SHA-256 `214BBE410CE28195DD15E3152635E9950D50AAE3FD2FE79A5F7335AADC5368F5`）。
 详见 `docs/20261224_v1.18.0_P0验收报告.md`。
+
+## D-074 · v1.18.1 发版流程修复 + P1 前两项（2026-12-24）
+
+1. **发版凭据管道化**：Windows 下 Python `subprocess.run(["git","credential","fill"])` 挂起，
+   `tools/publish_release.py` 增加 `--token-stdin`，由 `git credential fill | python … --token-stdin`
+   注入 PAT（不落盘、不入 argv）；v1.18.0 已推送 main（`5fa8d7c8`）、打 tag 并发布 Release
+   （id 496077543），资产 SHA-256 回验一致。
+2. **R-94 长按连发**：`HoldRepeatButton` 精确 400 ms / 120 ms（Qt 原生 autoRepeat 间隔不可控），
+   首次按下走 `key_dir`（含触屏联动与宏录制），连发只发 `input keyevent`。
+   `ControlPage` 独立单线程 `QThreadPool` 串行执行 + `_hold_gen` 代次丢弃：慢设备单次
+   `adb shell` 可达 1 s，同步发键会阻塞 GUI 并拖垮节奏；`QTimer.stop()` 不撤销已投递
+   QTimerEvent，故 `_fire_repeat` 与代次号双重守卫。
+3. **录制增强**：`ScrcpyRecorder.live_frames` + `_tick` 连续 2 s 无新帧提示欠载；新增
+   `strict_check_mp4()` + `ffmpeg_decode_check()`，`_verify_recordings()` 在 faststart 后
+   自动校验并在录制质量行标注。容器长度采用**下限**而非精确值：ffmpeg faststart 会产生
+   mvhd=108 与 chunk 聚合，均合法；下限 108 仍能拦截历史「mvhd 少 2 字节」损坏。
+   以 ffmpeg 全片解码 0 错为最终判据，避免旧严格校验器的每样本一 chunk 假设误报。
+
+**验收**：P1 专项 9/9、单测 12/12（新增 `tests/test_strict_mp4.py`）、源码/exe 14 页亮/暗渲染、
+exe `--ffmpeg-test`/`--selftest-net` [OK]；产物 `output/ADB_Screen_Tool_v1.18.1.exe`
+（55.6 MB，SHA-256 `8AA64D10E069445BDDDF2F550D06709850447935F4F0ADCD59E980F542D0C1E42`）。
+BAOFENG_TV 恢复后 ping 通但 5555 未监听，TV 上 538/538 + 31/31 全量回归待补跑；详见
+`docs/20261224_v1.18.1_P1验收报告.md`。
+
+## D-075 · v1.18.2：应用详情/权限 + 系统工具集（2026-12-25）
+
+1. **应用详情只读解析**：`parse_package_dump()` 只扫 `Package [pkg]` 块内 4 空格缩进的顶层字段
+   （遇到非 4 空格行即出块，避免把 `User 0:` / `Shared users:` 子块字段当顶层覆盖）。
+   跨版本差异全部在解析层吸收：旧签名 `PackageSignatures{hash [整段证书 hex]}` → SHA-256 前 16 位；
+   `flags=`（A11）/ `pkgFlags=`（A14）；A14 `firstInstallTime` 在 `User 0:` 下；`: restricted=true` 去尾；
+   `enabled in (2,3,4)` 停用；`null` 归一「—」；**A11+ 共享 UID 应用的运行时权限在
+   `Shared users: → SharedUser → Packages → PackageSetting{… pkg/uid} → User 0: → runtime permissions:`**，
+   单独 `_shared_user_runtime_perms()` 合并（否则 launcher 这类应用运行时权限恒为 0）。
+   权限行由 `summarize_package_permissions()` 按 requested 顺序定位安装时 / 运行时 / 未授予，再补其余。
+2. **`open_system_info()` 不能用 `shell_on` 判成败**：`am start` 解析失败时 **rc=0**、错误只进 stderr
+   （`Error: Activity not started, unable to resolve Intent …`），`shell_on` rc==0 只返回 stdout →
+   `"Error" not in out` 误报成功。改 `adb.run()` 合并 stdout+stderr+rc，命中 `unable to resolve` 等
+   给「该设备系统未提供「应用信息」页面…」；`.74` 厂商设置 `com.meexus.settings` 无此 Activity。
+3. **系统工具集**：`SystemToolsDialog` 四卡全部走 ADB 原语并**写完回读校验**（`wm size`/`wm density`、
+   `settings put global *_animation_scale`、`cmd package set-home-activity`（回退 `pm`）、
+   `cmd alarm set-timezone`（旧设备回退 root `setprop`）、`pm disable-user --user 0` / `pm enable --user 0`）。
+   分辨率宽高必须偶数（H.264 编码要求）；动画缩放 `null` 回显 1.0（默认）；时区 Olson 正则校验；
+   停用应用走 `PackagePickDialog` 搜索选择 + 二次确认。入口放远程控制「显示与系统」Tab（新卡片 + 按钮），
+   该 Tab 包进透明 `QScrollArea`（1080×690 下 vmax=127、无横滚）。后台统一 `Worker` + `_busy` 互斥。
+4. **测试还原口径**：动画缩放原值为 `null` 的项还原必须 `settings delete global <key>`（写 `1.0`
+   数值等价但设备侧由 `null` 变显式值）；端到端脚本 `finally` 兜底恢复并回读与开测前快照逐项比对。
+
+**验收**：端到端 `temp/v1182_tv_test.py` 42/42（P1-3 12 + P1-4 19 + UI/渲染 11，`.74` 单次整跑，
+设备状态逐项还原）；单测 23/23（新增 `tests/test_app_detail_parse.py` 5、`tests/test_system_tools_parse.py` 6）；
+源码/exe `--render` 14 页亮暗 + 对话框/Tab 亮暗 6 张；exe 冒烟 `--check --with-record` EXIT=0、
+`--scrcpy-test` 6.00 s/65 帧/10.8 fps、`--ffmpeg-test`/`--selftest-net` [OK]。
+产物 `output/ADB_Screen_Tool_v1.18.2.exe`（58,334,443 字节，SHA-256
+`761efcacf15aaf34bf0876bf1a207a64f322d40e3c4b7811319ee5c742cd033f`）。v1.18.1 / v1.18.2 均未推送
+（无 GitHub 凭据）；详见 `docs/20261225_v1.18.2_P1后两项验收报告.md`。
+
+## D-076 · v1.18.3：P2 工程拆分 + CI（2026-12-25）
+
+1. **AST + symtable 自动拆分，不手工搬运**：`temp/p2_split/split.py` 按顶层语句切块（上方注释横幅随定义走），
+   `symtable` 求每个顶层语句引用的全局名（修正 Python 3.12 PEP 709 推导式内联导致的误报），157 个顶层符号依赖图无环，
+   因此每模块只需 `from ..core.x import 用到的名字`，不需要延迟导入或全局注入；生成后再做一遍全局名解析校验。
+   结果 `src/adbtool.py` 23 行入口薄壳 + `src/adbtool/` 包（`core/`、`ui/`、`pages/`、`app.py`、`cli.py`），PyInstaller 入口与参数不变。
+2. **兼容层**：`adbtool/__init__.py` 通配导出全部公有名并显式导出 `_is_root` / `_bootstrap_fonts` 等私有名；
+   测试打桩从 `adbtool.X = f` 改为 `adbtool.patch_attr("X", f)`（同时改写包与所有子模块的全局引用）；
+   `core/paths.py` 用 `parents[3]` 定位工程根；`build.py` 版本号改从 `core/constants.py` 读取。
+   行为等价性以拆分前/后 28 张离屏渲染逐像素对比验收（26/28 完全一致，2 张仅差动态时间文本与光标闪烁相位）。
+3. **CI**：`.github/workflows/ci.yml` 两个 job——`test`（windows-latest：PySide6-Essentials → compileall → unittest → 临时 config.json → 亮/暗 28 张渲染并断言数量 → 上传截图 artifact）、
+   `build`（needs test、非 PR：现下 platform-tools 与 gyan.dev ffmpeg → `build.py` → `--ffmpeg-test` → 上传 exe artifact）。
+   仓库不收 80 MB 的 `assets/ffmpeg.exe` 与 platform-tools 二进制，CI 构建时现下现用；本地等价脚本 `tools/ci_check.py`（备份/还原 config.json）。
+
+**验收**：单测 23/23、真机 GUI 31/31、v1.18.2 端到端 42/42、`tools/ci_check.py` `[OK]`、exe 冒烟全 EXIT=0；详见
+`docs/20261225_v1.18.3_P2工程拆分与CI验收报告.md`。产物 `output/ADB_Screen_Tool_v1.18.3.exe`（58,357,131 字节，未推送）。
+
+## D-077 · v1.19.0：真投屏 + 自动化脚本 + 批量运维（2026-12-25）
+
+1. **真投屏复用录制引擎**：`ScrcpyMirror(ScrcpyRecorder)`，类属性 `CONTROL = True`；`_after_video_connect()` 在视频 socket 就绪后
+   立刻连 control socket（server accept 顺序 video → control；设备端只允许一个 scrcpy server 实例，不能再起第二个 control-only server）。
+   只覆写「帧去哪」：`_on_video_*` 把 Annex-B 帧写进 `ffmpeg -f h264 -i pipe:0 -vf scale+pad -f rawvideo -pix_fmt rgb24 pipe:1`，
+   固定 `box_w×box_h×3` 帧长（`scale=…:force_original_aspect_ratio=decrease,pad=…`），设备旋转/分辨率变化不会帧长错位；
+   读 socket / 读 ffmpeg stdout 各一线程，界面线程只轮询 `latest()`（不跨线程碰 Qt）。画质预设 `QUALITY_PRESETS`：流畅 640/3M/24、标准 960/5M/30、清晰 1280/8M/30。
+2. **scrcpy 2.4 触控消息必须逐字段对齐 `ControlMessageReader`**：payload 31 字节，`pressure` 是 u16 定点数、`actionButton` i32、`buttons` i32；
+   旧 `touch_msg` 用 `>BBQIIHHIHHII` 打包 38 字节后截成 32，pressure 之后的字段全部错位（设备收到 `pressure=0 / actionButton=0xFFFF0001`）。
+   现为 `struct.pack(">BBQIIHHHII", ...)`：DOWN `pressure=0xFFFF, actionButton=1, buttons=1`；MOVE `pressure=0xFFFF, actionButton=0, buttons=1`；UP 全 0。
+3. **触控坐标是「消息坐标系」不是物理像素**：server 的 `Controller.injectTouch → Device.getPhysicalPoint` 按
+   `deviceSize / (screenWidth, screenHeight)` 缩放。真投屏必须发**视频空间坐标**并在消息里填编码尺寸（否则被放大 1920/960=2×）；
+   `ScrcpyMirror` 增 `screen_w/screen_h` + `set_screen_size()` + `to_video_xy()`，`ScreenMirrorDialog` 把 `wm size`（按编码方向纠正横竖）传入。
+   control-only 的 `TouchSession` 仍以物理尺寸为消息尺寸、物理坐标 1:1，语义不变。验证手段：`settings put system pointer_location 1` + `adb exec-out screencap` 看叠加层读数，结束还原 0。
+4. **脚本 = 数据 + 校验 + 执行器（纯 Python）**：`macro_script.py` 定义 8 种 op（key/text/wait/tap/swipe/launch/screenshot/condition），
+   `normalize_step/normalize_script` 逐字段钳制（`MAX_STEPS=1000`）；`run_script(adb, script, serial, *, stop_event, log, screenshot_dir, sleep, clock)`
+   同步执行、事件回调 `start/step_start/step_done/step_fail/info/done`、`stop_event` 在 50 ms 分片睡眠/条件轮询/按键间隔中随时生效；
+   条件三种：`activity_contains`（前台 pkg/act 子串忽略大小写）、`package_running`（`pidof` 回退 `ps`）、`text_visible`（`uiautomator dump` + `cat`），
+   超时 `abort|continue`；`launch` 以 `monkey … LAUNCHER 1` 输出含 `injected` 判成功；截屏落 `保存目录/script_shots/{stem}_{YYYYmmdd_HHMMSS}[_n].png`。
+   `sleep`/`clock` 可注入便于单测；`loads_scripts` 兼容单对象/数组/`{"scripts":[…]}`；旧 `key_macros` 首次 `refresh_scripts()` 且 `scripts` 为空时自动迁移。
+5. **脚本 UI 线程模型**：回放走 `Worker`（`QThreadPool`），进度经 `_ScriptLog(QObject)` 的 `Signal(object)` 从工作线程发射（Qt 队列连接到 UI 线程）；
+   录制挂钩集中在 `ControlPage.record_pointer(op, *args)`，`key()/send_text()` 与 `TouchMirrorDialog`/`ScreenMirrorDialog` 的 `_release` 都走它，
+   相邻步骤间隔 ≥700 ms 自动补 `wait`；步骤编辑框 `ScriptStepDialog` 用 `QComboBox + QStackedWidget` 8 页，`accept()` 走 `normalize_step` 不合法不关闭；
+   远程控制「自动化」Tab 包进透明 `QScrollArea`（1080×690 下新卡片会溢出）。配置键 `Config.DEFAULTS["scripts"] = []`。
+6. **批量运维 = 按 serial 的原语 + 每设备一个 Worker**：`batch_ops.py` 只调 `adb.run(["-s", serial, …])` / `adb.shell_on(serial, …)` / `adb.logcat_snapshot(…, serial=serial)`，
+   不读写 `adb.serial`，可多线程并行；`safe_serial` 把非 `[A-Za-z0-9._-]` 换 `_`（`192.168.76.74:5555` → `192.168.76.74_5555`），重名 `_n` 递增；
+   截屏校验 PNG 魔数；安装要求输出含 `Success`；推送非 ASCII 本地路径先暂存 `%TEMP%/adbtool_bpush_<pid>_<ms><suffix>` 再推、结束删除；
+   日志文件带 `serial/model/manufacturer/android/collected_at/logcat_seconds` 头部与 `===== logcat =====` 分隔，logd 无输出时写明原因。
+   `BatchOpsDialog`（`pages/batch.py`）设备表默认全选在线设备，操作下拉切换表单（APK 选择 / 本地文件 + 设备端目录 / 日志秒数），
+   启动前拦截未选设备、未选文件、空目录；结果表状态着色 + 总耗时。入口在设备列表页头部「批量运维」。
+
+**验收**：单测 59/59（新增 `tests/test_macro_script.py` 17、`tests/test_batch_ops.py` 7、`tests/test_scrcpy_mirror_units.py` 12）；
+真机端到端 `temp/v119_tv_test.py` 44/44（真投屏 13 + 脚本 23 + 批量 8）；指针叠加层 tap(522,326) 真投屏与触控镜像均落 `522.9 / 325.9`；
+双设备（`985465d0` + `.74`）批量截屏 2/2、日志 2/2；`tools/ci_check.py` `[OK]`；exe 冒烟 `--ffmpeg-test` / `--selftest-net` [OK]、
+`--render` 亮暗各 14 张、`--check --with-record` EXIT=0、`--scrcpy-test 6 mp4` 6.10 s / 54 帧 / 8.9 fps。
+产物 `output/ADB_Screen_Tool_v1.19.0.exe`（58,425,228 字节，SHA-256
+`68190ff1fa2e941f82a9290abeea32e401d2d92be3abab9c3dfe3d45b68b72c5`）；详见 `docs/20261225_v1.19.0_真投屏与自动化批量运维验收报告.md`。
+v1.18.1 / v1.18.2 / v1.18.3 / v1.19.0 均未推送（无 GitHub 凭据），`tools/publish_release.py` 已升到 v1.19.0 合并四版一次发布。

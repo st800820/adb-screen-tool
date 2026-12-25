@@ -13,7 +13,7 @@
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)]()
 [![Built with PySide6](https://img.shields.io/badge/UI-PySide6%20(Qt6)-41CD52.svg)]()
 [![ADB](https://img.shields.io/badge/adb-platform--tools%20bundled-3DDC84.svg)]()
-[![Version](https://img.shields.io/badge/version-v1.18.0-2563EB.svg)](releases)
+[![Version](https://img.shields.io/badge/version-v1.19.0-2563EB.svg)](releases)
 
 ---
 
@@ -47,7 +47,11 @@
 | [Releases v1.0.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.0.0) | 首个公开版本（约 39 MB） |
 | 源码自行打包 | 见下方[从源码构建](#从源码构建) |
 
-> v1.18.0 本地构建已完成（`output/ADB_Screen_Tool_v1.18.0.exe`）：v1.17.1 真机修复基础上完成 P0 四项——新增「设备列表」「文件管理」「存储健康 / 固件备份」三个独立页，诊断采集增加 logd 一键重启修复；同时修复 Android 6 toolbox `ls -la` 7 字段文件名解析、日志缓冲积压导致实时采集 0 行、大分区 dd 备份超时。真机 CLI 538/538、GUI 31/31、P0 专项 28/28 通过。尚未推送 GitHub Release。
+> **v1.18.0 已发布**（`output/ADB_Screen_Tool_v1.18.0.exe`）：v1.17.1 真机修复基础上完成 P0 四项——新增「设备列表」「文件管理」「存储健康 / 固件备份」三个独立页，诊断采集增加 logd 一键重启修复；同时修复 Android 6 toolbox `ls -la` 7 字段文件名解析、日志缓冲积压导致实时采集 0 行、大分区 dd 备份超时。真机 CLI 538/538、GUI 31/31、P0 专项 28/28 通过。
+> **v1.18.1 本地构建**（`output/ADB_Screen_Tool_v1.18.1.exe`）：新增方向键长按连发（400 ms / 120 ms，后台单线程队列不卡界面）与录制增强（连续 2 s 无新帧欠载提示 + 录制后严格 MP4 容器与 ffmpeg 解码校验自动标注）；P1 专项 9/9、单测 12/12。
+> **v1.18.2 本地构建**（`output/ADB_Screen_Tool_v1.18.2.exe`，含 v1.18.1 全部改动）：应用管理新增「应用详情」——解析 `dumpsys package` 展示版本 / SDK / 签名 / ABI 与权限清单（约 70 条中文说明、安装时 / 运行时 / 已授予），可复制摘要、导出 TXT、跳转系统应用信息；远程控制「显示与系统」新增「系统工具集」——分辨率与 DPI（应用 / 重置）、动画缩放、默认桌面、时区、预装应用停用 / 启用，每次修改回读校验。真机端到端 42/42、单测 23/23。
+> **v1.18.3 本地构建**：工程拆分（`src/adbtool.py` 单文件 → `src/adbtool/` 包：`core/`、`ui/`、`pages/`、`app.py`、`cli.py`，入口与行为不变）+ GitHub Actions CI（`.github/workflows/ci.yml`：单测 + 离屏渲染 + 打包）。
+> **v1.19.0 本地构建**（`output/ADB_Screen_Tool_v1.19.0.exe`，含 v1.18.1 ~ v1.18.3 全部改动）：**真投屏**（scrcpy H.264 视频流 → 内置 ffmpeg 软解 → 实时画面，鼠标直控，画质三档）、**自动化脚本**（按键/文本/等待/点击/滑动/启动应用/截屏/条件等待 8 种步骤，录制回放、条件等待、JSON 导入导出、旧按键宏自动迁移）、**批量运维**（多设备并行截屏 / 安装 APK / 推送文件 / 采集日志）；修正 scrcpy 触控消息字节布局与视频空间坐标换算。真机端到端 44/44、单测 59/59。
 
 > exe 为 Windows 64 位可执行文件，**免安装**：直接丢到任意目录（或 U 盘）双击运行即可。
 > 首次运行会把内置 adb 复制到 `%LOCALAPPDATA%\ADBScreenTool\platform-tools\`，之后不再重复复制。
@@ -69,8 +73,9 @@
 | **设备信息** | **固定 18 项**（设备类型置首）：设备类型/**型号 / 名称（合并）**/制造商/Android 版本/SDK/安全补丁/构建指纹/序列号/处理器/**芯片参数（厂商 + 型号 + 核心数 + 架构 + 最高主频）**/屏幕分辨率/内存/存储/电池/网络/**运行时间（已开机 x 天 hh:mm:ss）**/**系统负载（1/5/15 分钟并注明含义）**/**Root 状态（只留结论，判定依据在悬浮提示里）**；卡片行高随内容自适应；**只导出本页设备信息**（TXT / JSON） |
 | **屏幕截取** | **进入页面自动显示设备当前画面（实时预览，不落盘）**、一键截屏、右侧大预览 + 最近截图三列表格（路径 / 名称 / 大小，双击任意行打开）、连续连拍、保存目录可改、文件名 `yyyyMMddHHmmss.png`（秒级）、PNG/JPG（选 JPG 时真正转码）、复制到剪贴板、显示本次截屏耗时 |
 | **屏幕录制** | 默认使用 scrcpy 内嵌引擎录制 H.264 MP4；内部音频默认关闭，开启前明确确认（Android 11+ 且设备支持）；平滑补帧后按样本引用重建 MP4 数据；录制历史按时间倒序显示；时长控件支持步进箭头和滚轮；仍支持 screenrecord 回退、分段合并、定时录制、预览与质量诊断 |
-| **应用管理** | 安装、批量安装与安装失败诊断；已安装列表含应用名、包名、状态、用途和卸载建议；支持名称/包名搜索、逐项勾选、全选当前搜索结果和批量卸载（一次最多 20 个）；系统应用会被跳过，卸载前逐项确认；另含前台 Activity、启动/强停、清除数据与 APK 导出 |
-| **远程控制** | 遥控按键、文件传输、显示快捷设置（亮度与方向）、应用启动预设与按键宏；应用列表、启动、停止、提取 APK 和卸载统一放在「应用管理」 |
+| **应用管理** | 安装、批量安装与安装失败诊断；已安装列表含应用名、包名、状态、用途和卸载建议；支持名称/包名搜索、逐项勾选、全选当前搜索结果和批量卸载（一次最多 20 个）；系统应用会被跳过，卸载前逐项确认；另含前台 Activity、启动/强停、清除数据与 APK 导出；**应用详情**：解析 `dumpsys package` 展示版本 / SDK 范围 / 安装与更新时间 / 安装来源 / 签名 / 主 ABI / APK 路径 / 数据目录，权限清单带中文说明与「安装时 / 运行时 / 已授予」状态，可复制摘要、导出 TXT、打开系统应用信息页 |
+| **远程控制** | 遥控按键（方向键长按连发）、文件传输、显示快捷设置（亮度与方向）、**系统工具集**（分辨率与 DPI 应用 / 重置、动画缩放、默认桌面、时区、预装应用停用 / 启用，改后自动回读校验）、**真投屏**（scrcpy H.264 视频流 → 内置 ffmpeg 软解 → 实时画面，流畅 / 标准 / 清晰三档，鼠标直控；另有 screencap 轮询的「触控镜像」）、**自动化脚本**（按键 / 输入文本 / 等待 / 点击 / 滑动 / 启动应用 / 截屏 / 条件等待，录制回放、插入编辑、JSON 导入导出、旧按键宏自动迁移）、应用启动预设与按键宏；应用列表、启动、停止、提取 APK 和卸载统一放在「应用管理」 |
+| **设备列表 / 批量运维** | 在线设备卡片（型号 / 在线态 / 点击切换）、最近连接（重连 / 移除）、手动 IP+端口连接、无线配对 / 扫描入口；头部「批量运维」：勾选多台在线设备并行执行 **批量截屏 / 安装 APK / 推送文件 / 采集日志**，逐台显示状态、结果路径与耗时 |
 | **诊断采集** | **左列上下**：采集操作区（一键快照 / 时间书签 / 截屏归档 / 导出报告 / 打包 ZIP）与**实时日志 / 终端**双标签；**右列**：会话信息（设备/目录/时长/书签）、**应用调试信息**（选应用一次抓齐包信息摘要、内存、进程、该应用日志与崩溃记录）、历史会话（打开/删除）；不内置抓包，保持单文件零依赖 |
 | **性能监控** | CPU / 内存 / 电池 / 网络速率实时曲线，纵轴从底部 0 到顶部上限；存储总量与占用，自绘曲线，采样间隔可调，CSV 导出 |
 | **局域网扫描** | 分段式网段前缀、并发探测 5555 端口，结果含型号/硬件类型/Android 版本，一键连接；按钮底色随在线状态变化 |
@@ -199,8 +204,14 @@ python -m venv .venv
 # 启动 GUI
 .venv/Scripts/python.exe src/adbtool.py
 
-# 离屏渲染 11 张界面截图到 output/ui
-.venv/Scripts/python.exe src/adbtool.py --render output/ui
+# 离屏渲染 14 页界面截图到 output/ui（加 --dark 出暗色）
+.venv/Scripts/python.exe src/adbtool.py --render output/ui --size 1080x690
+
+# 单元测试（59 项）
+.venv/Scripts/python.exe -m unittest discover -s tests -v
+
+# 本地复现 CI（编译检查 + 单测 + 亮/暗 28 张渲染）
+.venv/Scripts/python.exe tools/ci_check.py
 
 # 真机自检（--with-record 连录屏链路一起验：唤醒屏幕 → 录制 6 秒 → 拉回 → 校验 MP4 索引）
 .venv/Scripts/python.exe src/adbtool.py --check 192.168.1.100 5555 --with-record
@@ -216,22 +227,33 @@ python -m venv .venv
 
 ```
 adb-screen-tool/
-├─ src/adbtool.py          主源码（单文件 PySide6，约 14000 行）
+├─ src/adbtool.py          入口薄壳（PyInstaller 入口，参数不变）
+├─ src/adbtool/            PySide6 主程序包（约 17,700 行）
+│  ├─ app.py               MainWindow（导航 / 顶栏 / 设备切换 / 主题）
+│  ├─ cli.py               命令行：--check / --scrcpy-test / --ffmpeg-test / --render / --merge-test
+│  ├─ core/                纯逻辑：constants / paths / config / adb / compat / utils / sysparse /
+│  │                       appinfo / probe / media / metrics / emmc
+│  ├─ ui/                  theme（设计令牌 + QSS + 暗色映射）/ icons / widgets
+│  └─ pages/               一页一模块：home / devices / screenshot / record / app / control /
+│                          diagnostics / perf / scan / info / files / storage / settings / about / batch
+├─ src/scrcpy_record.py    scrcpy 内嵌录制（H.264 + 可选音频 → mp4mux）
+├─ src/scrcpy_mirror.py    真投屏：scrcpy 视频流 → ffmpeg 管道解码 → RGB24 帧 + 同会话触控
+├─ src/scrcpy_touch.py     scrcpy 2.4 控制通道（32 字节触控消息 / 按键注入）
+├─ src/mp4mux.py           纯 Python MP4 封装（含平滑补帧 / CFR）
 ├─ src/mp4merge.py         MP4 无损合并器（纯 Python remux，不依赖 ffmpeg）
+├─ src/macro_script.py     自动化脚本：步骤校验 / 描述 / JSON 导入导出 / 后台执行器
+├─ src/batch_ops.py        批量运维原语：截屏 / 安装 APK / 推送文件 / 采集日志
 ├─ src/applabel.py         应用名称解析（纯 Python 解析 APK 的 AXML + resources.arsc）
-├─ assets/
-│  ├─ app.ico              应用图标（多尺寸，≥128px 内嵌作者署名）
-│  ├─ app-logo.png         256px 品牌标识（标题栏 / 侧栏 / 关于页）
-│  ├─ app-logo-full.png    256px 标识 + 「涛声依旧」署名
-│  ├─ app-wordmark.png     横向组合标
-│  ├─ make_icon.py         图标生成脚本（需 Pillow）
-│  └─ screenshots/         界面截图（10 张）
-├─ docs/                   需求梳理 / adb 能力清单 / UI 设计说明
+├─ tests/                  unittest 8 个文件 59 项（含脚本执行器、批量原语、触控消息布局与坐标换算）
+├─ .github/workflows/ci.yml  GitHub Actions：compileall + unittest + 28 张渲染 + 打包 exe
+├─ assets/                 图标 / 品牌图 / scrcpy-server.jar（ffmpeg.exe 与 platform-tools 不入库，构建时现取）
+├─ docs/                   需求 / 能力清单 / UI 设计 / 各版本验收报告 / 改进规划
 │  └─ development/          DECISIONS.md（技术决策）/ RISKS.md（风险台账）
 ├─ tools/publish_release.py 发版脚本（Git Data API，绕开 git 传输层被代理阻断）
-├─ tools/render_shots.py    用真机数据渲染界面截图（README 配图）
+├─ tools/ci_check.py       本地复现 CI 的 test job
+├─ tools/render_shots.py   用真机数据渲染界面截图
 ├─ temp/platform-tools/    打包用的 adb 源文件（Apache-2.0，见 .gitignore 说明）
-├─ output/                 打包产物 + 界面截图（ui/）
+├─ output/                 打包产物
 └─ build.py                打包脚本
 ```
 
@@ -268,8 +290,11 @@ adb-screen-tool/
 - [x] v1.6 增强：**应用列表新增「应用名称」与「运行状态」两列**（直接解析安装包内界面名称，带本地缓存）、刷新按钮与卡片标题同行、**诊断采集增强**（日志实时滚动 / 级别切换 / 暂停滚动 / 一键快照 / 导出诊断报告 / 历史会话）、**设置与关于拆分为两栏**、**启动扫描改为只列不连**
 - [x] v1.17.1 真机测试修复：**录制平滑改只重排 PTS**（ffmpeg 解码 47–96 错 → 0）、静屏尾帧补齐与时长对齐、长边 800 配置迁移、root `su 0` 三模式、无电池设备显示「—」、不再调用会卡死 logd 的 `logcat -c`、自检在 screenrecord 空壳时自动 scrcpy 复验
 - [x] v1.18.0 P0：**设备列表页**（在线/最近/配对/切换）、**文件管理独立页**（双栏+任务队列，上传/下载/重命名/删除/新建目录）、**存储健康与固件备份独立页**（eMMC 寿命/分区表/dd 备份+SHA256/恢复二次确认）、**日志服务一键修复**（重启 logd）；侧栏扩至 14 页
-- [ ] v1.18 P1：方向键长按连发、录制增强、应用详情/权限、系统工具集
-- [ ] GitHub Actions 自动打包与发版
+- [x] v1.18.1 P1 前两项：**方向键长按连发**（400 ms / 120 ms，单线程后台队列不卡界面）、**录制增强**（连续 2 s 无新帧欠载提示 + 录制后严格 MP4 容器与 ffmpeg 解码校验自动标注）
+- [x] v1.18.2 P1 后两项：**应用详情 / 权限**（`dumpsys package` 解析：概要 12 行 + 权限清单中文说明与授予状态，复制 / 导出 TXT / 打开系统应用信息，兼容 Android 6/11/14 与 Shared UID）、**系统工具集**（分辨率与 DPI、动画缩放、默认桌面、时区、预装应用停用 / 启用，每次修改回读校验）；真机端到端 42/42、单测 23/23
+- [x] v1.18.3 P2 工程化：**单文件 15,662 行拆为 `src/adbtool/` 包**（AST + symtable 自动拆分，行为等价 28 张渲染逐像素对比）、**GitHub Actions CI**（compileall + unittest + 28 张渲染 + 打包 exe）、本地 `tools/ci_check.py`
+- [x] v1.19.0 真投屏 / 脚本 / 批量运维：**真投屏**（scrcpy H.264 视频流 → 内置 ffmpeg 软解 → 实时画面，三档画质，鼠标直控；修正 scrcpy 触控消息字节布局与视频空间坐标换算）、**自动化脚本**（8 种步骤、录制回放、条件等待、JSON 导入导出、旧按键宏迁移）、**批量运维**（多设备并行截屏 / 安装 APK / 推送文件 / 采集日志）；真机端到端 44/44、单测 59/59
+- [ ] GitHub Actions 自动发版（CI 打包已就绪；自动创建 Release 待仓库凭据）
 
 ## 许可
 

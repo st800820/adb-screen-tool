@@ -37,6 +37,33 @@ class TouchError(RuntimeError):
     pass
 
 
+def touch_msg(action, x, y, width, height, buttons=BTN_PRIMARY):
+    """构造一条 TYPE_INJECT_TOUCH_EVENT 控制消息（32 字节定长，scrcpy 2.4）。
+
+    独立成函数：ScrcpyMirror 的「视频流 + 控制通道」会话与 TouchSession 共用同一格式。
+    大端字节布局（与 server 端 ControlMessageReader 逐字段对齐，总长 32）：
+        type u8(0x02) | action u8 | pointer_id u64 | x i32 | y i32 |
+        width u16 | height u16 | pressure u16 | action_button u32 | buttons u32
+    DOWN：pressure=0xFFFF、action_button=1、buttons=1；
+    MOVE：pressure=0xFFFF、action_button=0、buttons=1；
+    UP  ：pressure=0、action_button=0、buttons=0。
+    （v1.19 修正：旧格式把 pressure 打成 4 字节导致后续字段全部错位、总长 38 被截成 32，
+    设备端实际收到的是 pressure=0 / action_button=0xFFFF0001 的畸形事件。）
+    """
+    if action == ACTION_UP:
+        pressure, action_button, buttons = 0, 0, 0
+    elif action == ACTION_DOWN:
+        pressure, action_button = MAX_PRESSURE, BTN_PRIMARY
+    else:  # ACTION_MOVE
+        pressure, action_button = MAX_PRESSURE, 0
+    return struct.pack(
+        ">BBQIIHHHII",
+        TOUCH_TYPE, action, POINTER_ID_GENERIC,
+        int(x), int(y), int(width), int(height),
+        pressure, action_button, int(buttons) & 0xFFFFFFFF,
+    )
+
+
 class TouchSession:
     """一条 scrcpy 控制通道：tap / swipe 注入。"""
 
@@ -115,13 +142,7 @@ class TouchSession:
 
     # ---------- 注入 ----------
     def _msg(self, action, x, y, buttons):
-        return struct.pack(
-            ">BBQIIHHIHHII",
-            TOUCH_TYPE, action, POINTER_ID_GENERIC,
-            int(x), int(y), self.width, self.height,
-            MAX_PRESSURE if action != ACTION_UP else 0,
-            BTN_PRIMARY if action != ACTION_UP else 0, 0,
-            buttons, 0)[:32]
+        return touch_msg(action, x, y, self.width, self.height, buttons)
 
     def _send_touch(self, action, x, y, buttons=BTN_PRIMARY):
         data = self._msg(action, x, y, buttons)

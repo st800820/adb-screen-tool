@@ -28,9 +28,11 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+# 入口脚本仍是 src/adbtool.py（薄壳）；实现与版本号在 src/adbtool/ 包内
 SRC = ROOT / "src" / "adbtool.py"
+VERSION_FILE = ROOT / "src" / "adbtool" / "core" / "constants.py"
 VERSION = re.search(r'^APP_VERSION\s*=\s*"([^"]+)"',
-                    SRC.read_text(encoding="utf-8"), re.M).group(1)
+                    VERSION_FILE.read_text(encoding="utf-8"), re.M).group(1)
 BINARY_NAME = f"ADB_Screen_Tool_v{VERSION}"
 TOOLS = ROOT / "temp" / "platform-tools"
 # 产物先落到 temp/dist，构建完成后再复制到唯一交付目录 output/
@@ -139,7 +141,7 @@ a = Analysis(
            ({str(ROOT / 'assets' / 'scrcpy-server.jar')!r}, "assets"),
            ({str(ROOT / 'assets' / 'ffmpeg.exe')!r}, "assets")],
     hiddenimports=["mp4merge", "applabel", "app_filter", "scrcpy_record", "mp4mux",
-                   "scrcpy_touch"],
+                   "scrcpy_touch", "scrcpy_mirror", "macro_script"],
     hookspath=[],
     hooksconfig={{}},
     runtime_hooks=[],

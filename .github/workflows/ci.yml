@@ -1,0 +1,119 @@
+name: CI
+
+# P2 工程化：每次 push / PR 自动跑「语法编译 + 单元测试 + 离屏渲染冒烟」，
+# 非 PR 事件再打一次单文件 exe（下载 platform-tools 与 ffmpeg 作为构建输入）。
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUTF8: "1"
+  QT_QPA_PLATFORM: offscreen
+
+jobs:
+  test:
+    name: 单测 + 离屏渲染（Windows）
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 安装依赖
+        run: python -m pip install --upgrade pip PySide6-Essentials
+
+      - name: 语法编译检查（src / tests / tools）
+        run: python -m compileall -q src tests tools
+
+      - name: 单元测试
+        run: python -m unittest discover -s tests -v
+
+      - name: 离屏渲染冒烟（14 页 × 亮/暗 = 28 张）
+        shell: pwsh
+        run: |
+          python -c "import json, pathlib; pathlib.Path('config.json').write_text(json.dumps({'startup_scan': False, 'auto_check_update': False}), encoding='utf-8')"
+          python src/adbtool.py --render out/light --size 1080x690
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python src/adbtool.py --render out/dark --size 1080x690 --dark
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $n = (Get-ChildItem out/light -Filter *.png).Count + (Get-ChildItem out/dark -Filter *.png).Count
+          Write-Host "rendered png: $n"
+          if ($n -lt 28) { Write-Error "渲染页数不足：$n（期望 28）"; exit 1 }
+
+      - name: 上传渲染截图（供排查）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: render-smoke
+          path: out/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  build:
+    name: 打包单文件 exe
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 安装依赖
+        run: python -m pip install --upgrade pip PySide6-Essentials pyinstaller pillow
+
+      - name: 准备 platform-tools（adb.exe 等 3 个文件）
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" -OutFile pt.zip
+          Expand-Archive pt.zip -DestinationPath pt -Force
+          New-Item -ItemType Directory -Force temp/platform-tools | Out-Null
+          Copy-Item pt/platform-tools/adb.exe, pt/platform-tools/AdbWinApi.dll, pt/platform-tools/AdbWinUsbApi.dll temp/platform-tools/
+
+      - name: 准备内置 ffmpeg（gyan.dev essentials，与仓库 .gitignore 排除的 80MB 资产对应）
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile ff.zip
+          Expand-Archive ff.zip -DestinationPath ff -Force
+          $exe = Get-ChildItem ff -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          if (-not $exe) { Write-Error "未找到 ffmpeg.exe"; exit 1 }
+          Copy-Item $exe.FullName assets/ffmpeg.exe
+          & assets/ffmpeg.exe -version | Select-Object -First 1
+
+      - name: 打包
+        run: python build.py
+
+      - name: 冒烟：--ffmpeg-test
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem output/ADB_Screen_Tool_v*.exe | Sort-Object LastWriteTime | Select-Object -Last 1
+          Write-Host "exe: $($exe.Name)  $([math]::Round($exe.Length/1MB,1)) MB"
+          & $exe.FullName --ffmpeg-test *> ffmpeg_test.log
+          $code = $LASTEXITCODE
+          Get-Content ffmpeg_test.log
+          if ($code -ne 0) { exit $code }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ADB_Screen_Tool-windows
+          path: output/ADB_Screen_Tool_v*.exe
+          if-no-files-found: error
+          retention-days: 14
