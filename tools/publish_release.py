@@ -30,8 +30,11 @@ TAG = "v1.19.1"
 API = f"https://api.github.com/repos/{OWNER}/{REPO}"
 UPLOAD = f"https://uploads.github.com/repos/{OWNER}/{REPO}/releases"
 
-PROJECT = os.environ.get("PUBLISH_PROJECT",
-                         r"E:\workboddy工作空间\7.运行项目\ADB截屏")
+# 默认取脚本所在仓库根目录（tools/ 的上一级）：本地工作区与 CI 检出目录都成立；
+# 旧实现写死本地绝对路径，导致 CI 里 _pkg_files() 走空目录、清单缺 src/adbtool/**。
+PROJECT = os.environ.get(
+    "PUBLISH_PROJECT",
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 EXE = os.environ.get("PUBLISH_EXE",
                      os.path.join(PROJECT, "output", "ADB_Screen_Tool_v1.19.1.exe"))
 ASSET_NAME = "ADB_Screen_Tool.exe"
