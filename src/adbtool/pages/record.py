@@ -493,9 +493,9 @@ class RecordPage(BasePage):
 
     @staticmethod
     def _lbl(text):
-        l = QLabel(text)
-        l.setObjectName("FieldLabel")
-        return l
+        lab = QLabel(text)
+        lab.setObjectName("FieldLabel")
+        return lab
 
     def _rec_dir(self):
         # 以输入框显示的目录为准（可与配置不一致时优先显示值）
@@ -905,7 +905,7 @@ class RecordPage(BasePage):
                         break
                     rec.pump(0.4)
                 rec.stop()
-            except Exception as exc:
+            except Exception:
                 # 无论哪一步失败都必须清理（杀 server、撤转发），否则设备端残留进程
                 try:
                     rec.stop()

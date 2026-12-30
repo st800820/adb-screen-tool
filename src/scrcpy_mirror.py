@@ -27,12 +27,14 @@
     m.stop()
 """
 
+import collections
 import socket
 import subprocess
 import threading
 import time
 
-from scrcpy_record import ScrcpyRecorder, ScrcpyError  # noqa: F401（对外再导出）
+# 对外再导出，供原有 `from scrcpy_mirror import ScrcpyRecorder` 调用方使用
+from scrcpy_record import ScrcpyRecorder, ScrcpyError  # noqa: F401
 from scrcpy_touch import (  # noqa: F401
     ACTION_DOWN, ACTION_MOVE, ACTION_UP, BTN_PRIMARY, touch_msg,
 )
@@ -86,6 +88,14 @@ class ScrcpyMirror(ScrcpyRecorder):
         self._dec_thread = None
         self._err_thread = None
         self._t_start = 0.0
+        # v1.20.0：读 socket 线程与写 ffmpeg 管道解耦（有界队列 + 独立写线程），
+        # 读线程永不阻塞在 stdin.write；队列满时丢最旧视频帧、保留配置帧（SPS/PPS）。
+        self._feed_cond = threading.Condition(threading.Lock())
+        self._feed_q = collections.deque()      # [(is_config, bytes)]
+        self._feed_max = 8
+        self._feed_closed = False
+        self._feed_thread = None
+        self._feed_dropped = 0
 
     # ---------- 生命周期 ----------
     def start(self, max_size: int = 960, bit_rate: int = 5_000_000,
@@ -96,6 +106,10 @@ class ScrcpyMirror(ScrcpyRecorder):
         self._seq = 0
         self.decoded = 0
         self.stderr_tail = ""
+        with self._feed_cond:
+            self._feed_q.clear()
+            self._feed_closed = False
+            self._feed_dropped = 0
         self._t_start = time.time()
         super().start(None, mode="mp4", audio=False, max_size=max_size,
                       bit_rate=bit_rate, max_fps=max_fps)
@@ -115,35 +129,46 @@ class ScrcpyMirror(ScrcpyRecorder):
         if self._rd_thread is not None:
             self._rd_thread.join(timeout=1.5)
             self._rd_thread = None
+        with self._feed_cond:
+            self._feed_closed = True
+            self._feed_cond.notify_all()
         try:
             super().stop()
         except Exception:
             pass
+        # 先终止 ffmpeg（关闭管道读端）再 join 写线程：若写线程正阻塞在 stdin.write，
+        # 终止 ffmpeg 会立刻让它抛 BrokenPipeError 退出（先关 stdin 反而可能卡住）。
+        self._stop_ffmpeg()
+        for attr in ("_feed_thread", "_dec_thread", "_err_thread"):
+            th = getattr(self, attr)
+            if th is not None:
+                th.join(timeout=0.8)
+                setattr(self, attr, None)
+        self.proc = None
+
+    def _stop_ffmpeg(self):
         p = self.proc
-        if p is not None:
+        if p is None:
+            return
+        try:
+            p.wait(timeout=0.2)
+        except Exception:
             try:
-                if p.stdin:
-                    p.stdin.close()
-            except Exception:
-                pass
-            try:
-                p.wait(timeout=1.0)
+                p.terminate()
+                p.wait(timeout=0.8)
             except Exception:
                 try:
-                    p.terminate()
+                    p.kill()
+                    p.wait(timeout=0.8)
                 except Exception:
                     pass
-                try:
-                    p.wait(timeout=1.0)
-                except Exception:
-                    try:
-                        p.kill()
-                    except Exception:
-                        pass
-        if self._dec_thread is not None:
-            self._dec_thread.join(timeout=1.0)
-            self._dec_thread = None
-        self.proc = None
+        for stream in (getattr(p, "stdin", None), getattr(p, "stdout", None),
+                       getattr(p, "stderr", None)):
+            try:
+                if stream:
+                    stream.close()
+            except Exception:
+                pass
 
     # ---------- 协议钩子（父类 _handshake_meta / _feed_stream 调用） ----------
     def _after_video_connect(self):
@@ -173,7 +198,7 @@ class ScrcpyMirror(ScrcpyRecorder):
         self._start_ffmpeg()
 
     def _on_video_config(self, payload):
-        self._feed(payload)
+        self._feed(payload, config=True)
 
     def _on_video_frame(self, pts, payload, key):
         self._feed(payload)
@@ -210,6 +235,9 @@ class ScrcpyMirror(ScrcpyRecorder):
         self._dec_thread = threading.Thread(
             target=self._decode_loop, name="scrcpy-mirror-dec", daemon=True)
         self._dec_thread.start()
+        self._feed_thread = threading.Thread(
+            target=self._feed_loop, name="scrcpy-mirror-feed", daemon=True)
+        self._feed_thread.start()
 
     def _drain_err(self):
         p = self.proc
@@ -245,29 +273,70 @@ class ScrcpyMirror(ScrcpyRecorder):
         except Exception as exc:
             self.stderr_tail = (self.stderr_tail + f"\n decode: {exc}")[-2000:]
 
-    def _feed(self, data: bytes):
+    def _feed(self, data: bytes, config: bool = False):
+        """把一帧/配置入队，绝不阻塞读 socket 线程（v1.20.0 解耦 #9）。
+
+        队列满时优先丢最旧的视频帧；SPS/PPS 配置帧不主动丢弃，避免解码器
+        丢关键配置导致花屏。写管道失败由 _feed_loop 立即标记 stream_error。
+        """
+        with self._feed_cond:
+            if self._feed_closed:
+                return
+            if len(self._feed_q) >= self._feed_max:
+                for i, (is_cfg, _) in enumerate(self._feed_q):
+                    if not is_cfg:
+                        del self._feed_q[i]
+                        self._feed_dropped += 1
+                        break
+                else:
+                    self._feed_q.popleft()
+                    self._feed_dropped += 1
+            self._feed_q.append((config, data))
+            self._feed_cond.notify()
+
+    def _feed_loop(self):
+        """独立写线程：把队列里的 H.264 帧灌给 ffmpeg stdin。"""
         p = self.proc
-        if p is None or p.stdin is None:
+        stdin = getattr(p, "stdin", None) if p is not None else None
+        if stdin is None:
             return
         try:
-            p.stdin.write(data)
-            p.stdin.flush()
-        except (BrokenPipeError, OSError, ValueError):
-            self.stream_error = self.stream_error or "ffmpeg 解码进程已退出"
+            while True:
+                with self._feed_cond:
+                    while not self._feed_q and not self._feed_closed:
+                        self._feed_cond.wait(timeout=0.5)
+                    if self._feed_closed and not self._feed_q:
+                        break
+                    _cfg, data = self._feed_q.popleft()
+                try:
+                    stdin.write(data)
+                    stdin.flush()
+                except (BrokenPipeError, OSError, ValueError):
+                    self.stream_error = self.stream_error or "ffmpeg 解码进程已退出"
+                    with self._feed_cond:
+                        self._feed_closed = True
+                        self._feed_q.clear()
+                    break
+        finally:
+            try:
+                if not getattr(stdin, "closed", False):
+                    stdin.close()      # 通知 ffmpeg：输入结束
+            except Exception:
+                pass
 
     def _read_loop(self):
-        while not self._stop_evt.is_set() and not self.eof:
-            try:
-                self.pump(0.25)
-            except Exception as exc:
-                if not self._stop_evt.is_set():
-                    self.stream_error = self.stream_error or f"收流异常：{exc}"
-                break
         try:
-            if self.proc is not None and self.proc.stdin is not None:
-                self.proc.stdin.close()      # 通知 ffmpeg：输入结束
-        except Exception:
-            pass
+            while not self._stop_evt.is_set() and not self.eof:
+                try:
+                    self.pump(0.25)
+                except Exception as exc:
+                    if not self._stop_evt.is_set():
+                        self.stream_error = self.stream_error or f"收流异常：{exc}"
+                    break
+        finally:
+            with self._feed_cond:
+                self._feed_closed = True
+                self._feed_cond.notify_all()
 
     # ---------- 取帧 ----------
     def latest(self):
@@ -287,6 +356,11 @@ class ScrcpyMirror(ScrcpyRecorder):
     @property
     def control_ready(self):
         return self.ctrl_sock is not None
+
+    @property
+    def feed_dropped(self):
+        """因解码管道滞后而主动丢弃的视频帧数（诊断用）。"""
+        return self._feed_dropped
 
     # ---------- 鼠标直控（同一会话的控制 socket，32 字节 touch 消息） ----------
     def set_screen_size(self, width: int, height: int):
@@ -334,19 +408,29 @@ class ScrcpyMirror(ScrcpyRecorder):
         self._send_touch(ACTION_UP, x2, y2, buttons=0)
 
     def drain_control(self):
-        """读掉设备回发消息（剪贴板/确认等），防止控制 socket 接收缓冲堆积。"""
-        s = self.ctrl_sock
-        if s is None:
-            return
-        try:
-            s.setblocking(False)
-            while True:
-                try:
-                    if not s.recv(65536):
+        """读掉设备回发消息（剪贴板/确认等），防止控制 socket 接收缓冲堆积。
+
+        v1.20.0（#8）：与 `_send_touch` 共用 `_ctrl_lock`；用 try/finally 保证
+        即使 recv 抛非 BlockingIOError 的 OSError，也恢复 blocking 与超时，
+        避免后续 sendall 落进非阻塞模式报 BlockingIOError。
+        """
+        with self._ctrl_lock:
+            s = self.ctrl_sock
+            if s is None:
+                return
+            try:
+                s.setblocking(False)
+                while True:
+                    try:
+                        if not s.recv(65536):
+                            break
+                    except BlockingIOError:
                         break
-                except BlockingIOError:
-                    break
-            s.setblocking(True)
-            s.settimeout(1.0)
-        except OSError:
-            pass
+            except OSError:
+                pass
+            finally:
+                try:
+                    s.setblocking(True)
+                    s.settimeout(1.0)
+                except OSError:
+                    pass

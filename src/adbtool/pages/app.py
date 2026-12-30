@@ -597,7 +597,7 @@ class AppPage(BasePage):
 
         def job():
             adb = self.adb
-            mkdir = adb.shell(f"mkdir -p {remote_dir}")
+            adb.shell(f"mkdir -p {remote_dir}")
             remote_apk = f"{remote_dir}/{adb.safe_remote_name(Path(apk).name)}"
             rc, out, err = adb.push(apk, remote_apk, timeout=600)
             if rc != 0:
@@ -1145,7 +1145,7 @@ class AppPage(BasePage):
         if not pkg or not self.require_device():
             return
         out = self.adb.shell(f"pm path {pkg}")
-        paths = [l.strip() for l in out.splitlines() if l.strip().startswith("package:")]
+        paths = [line.strip() for line in out.splitlines() if line.strip().startswith("package:")]
         if not paths:
             QMessageBox.warning(self, "提取失败", out[:200] or "未找到 APK 路径")
             return

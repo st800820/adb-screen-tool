@@ -879,12 +879,12 @@ class DiagnosticsPage(BasePage):
                     break
             raw = adb.logcat_snapshot(3.0)
             log = "\n".join(
-                l for l in raw.splitlines()
-                if pkg in l or (pid and f"({pid})" in l) or (pid and f" {pid} " in l))
+                line for line in raw.splitlines()
+                if pkg in line or (pid and f"({pid})" in line) or (pid and f" {pid} " in line))
             files["logcat.txt"] = log or "（本次抓取窗口内该应用无日志输出）"
             crash = adb.logcat_snapshot(1.5, extra=["-b", "crash"])
             files["crash.txt"] = "\n".join(
-                l for l in crash.splitlines() if pkg in l) or "（该应用无崩溃记录）"
+                line for line in crash.splitlines() if pkg in line) or "（该应用无崩溃记录）"
             for name, text in files.items():
                 (base / name).write_text(text, encoding="utf-8")
 

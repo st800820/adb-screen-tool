@@ -1178,3 +1178,13 @@ v1.18.1 / v1.18.2 / v1.18.3 / v1.19.0 均未推送（无 GitHub 凭据），`too
 3. **CI-only 问题 ②：工具脚本默认路径写死本机**。`publish_release.py` 的 `PROJECT` 默认是本地绝对路径，`_pkg_files()` 在 CI 检出目录 `os.walk` 不存在的路径静默返回空 → `FILES` 缺全部 `src/adbtool/**`。**决策**：`PROJECT` 默认取脚本所在仓库根目录（`tools/` 的上一级），`PUBLISH_PROJECT` 环境变量仍可覆盖；本地与 CI 行为一致。
 4. **教训**：进仓库的测试/工具只允许用相对 `__file__` 的路径，禁止出现 `E://…` 之类本机路径；推送前用「只含远端路径的模拟检出目录」跑一遍单测（本次补做后 91/91 通过）。
 5. **CI 结果**：提交 `50729dbd` 的 run 51741045844 **success**——test job（锁定依赖安装 → compileall → 91 单测 → 亮暗 28 张渲染）与 build job（platform-tools + ffmpeg → build.py → `--ffmpeg-test` → artifact）全过；`concurrency: ci-${{ github.sha }}` 生效：main+tag 两次 push 事件只保留 1 套运行，另 1 套 cancelled。锁定依赖在 Python 3.12 安装成功，无需调整版本。
+
+## D-081 · v1.20.0 体验与工程化（#7/#8/#9/#12/#13，2026-12-25）
+
+1. **#7 握手异步化**：`ScreenMirrorDialog` / `TouchMirrorDialog` 把 `wm size` + scrcpy 握手从 UI 线程迁到 `Worker`，连接期禁用画质下拉/重连按钮；`_conn_gen` / `_session_gen` 代次 + `_closing` 标志处理切画质与关窗竞态（过期回调立即 `stop()` 会话，不留 server）。鼠标 tap/swipe 走对话框专属单线程池 `_inject_pool` 保证顺序，UI 线程只做坐标换算和 `_record_pointer`。真机构造 0.008 s（原 1.7~2.3 s），`_release` 0.0023 s（原 220 ms+）。
+2. **#8 drain 锁与恢复**：`ScrcpyMirror.drain_control` 与 `TouchSession.drain` 均与 touch 发送共用锁，且 `setblocking(False)` 后 `try/finally` 恢复 blocking + timeout，避免 `recv` 抛 `OSError` 后 `sendall` 报 `BlockingIOError`。
+3. **#9 `_feed` 解耦**：读 socket 线程只往有界队列（容量 8）入队，`_feed_loop` 独立写 ffmpeg stdin；队列满丢最旧视频帧、保留 SPS/PPS 配置帧，写失败立即标 `stream_error` 并停队列。`stop()` 顺序修正为「先终止 ffmpeg 关闭管道读端 → 再 join 写线程」（旧实现先关 stdin 可能卡在 `write()`）。
+4. **#12 拆分 + lint**：`pages/control.py` 3,034 行 → 1,140 行，拆出 `control_dialogs/`（5 模块）与 `control_mixins/script.py`；`control.py` 的 `__all__` 保持 `adbtool.ScreenMirrorDialog` 等旧导入路径兼容，`07_远程控制.png` 亮暗 0 像素差。CI 与 `tools/ci_check.py` 引入 `ruff==0.14.10`（规则 E4/E7/E9/F），修完 26 处既有诊断后 0 错误；规则集刻意保持轻量，避免历史代码大规模风格改写。
+5. **#13 UI 冒烟入 CI**：`tests/test_ui_smoke.py` 用 offscreen + stub adb + 临时 `config.json`（patch `Config._pick_path`）跑 5 项检查，随 `unittest discover` 自动进 CI；真机 44 项端到端保留手动/夜间。
+6. **验收**：单测 104/104、ruff 0 错、`tools/ci_check.py` `[OK]`、真机端到端 44/44、真机专项探针 7/7、28 张渲染；exe `output/ADB_Screen_Tool_v1.20.0.exe` 58,450,140 B / SHA-256 `0cb903fd5935008efe46288032f3afda4a632a626c431f5bdbc007aef8335966`，`--ffmpeg-test` / `--render` / `--check --with-record` / `--scrcpy-test` 全过；`--selftest-net` 因本机代理对 GitHub API 返回 504（源码 CLI 与 curl 同失败）环境性未过。详见 `docs/20261225_v1.20.0_体验与工程化验收报告.md`。
+

@@ -396,7 +396,7 @@ class InfoPage(BasePage):
     @classmethod
     def _parse_df(cls, text):
         """/data 分区用量：块数或 10.0G 这种写法都换算成统一单位，并补占用百分比。"""
-        lines = [l.strip() for l in text.splitlines() if l.strip()]
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
         for line in lines[1:]:
             parts = line.split()
             if len(parts) >= 4 and parts[0].startswith("/"):

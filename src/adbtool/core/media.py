@@ -127,7 +127,7 @@ def ffmpeg_decode_check(path, timeout=300):
         r = subprocess.run([ffmpeg, "-v", "error", "-i", str(path), "-f", "null", "-"],
                            capture_output=True, text=True, timeout=timeout,
                            errors="replace")
-        lines = [l.strip() for l in (r.stderr or "").splitlines() if l.strip()]
+        lines = [line.strip() for line in (r.stderr or "").splitlines() if line.strip()]
         return r.returncode, len(lines), lines[0][:160] if lines else ""
     except Exception:
         return None

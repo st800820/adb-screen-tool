@@ -222,9 +222,6 @@ class ScreenshotPage(BasePage):
     def update_name_preview(self):
         tpl = self.name_edit.text() or "yyyyMMddHHmmss"
         ts = datetime.datetime.now()
-        out = (ts.strftime("%Y%m%d%H%M%S")
-               .replace("%Y", ts.strftime("%Y")).replace("%M", ts.strftime("%M"))
-               .replace("%S", ts.strftime("%S")))
         # 用模板引擎生成示例
         example = self.main.render_name(tpl, ts)
         self.name_hint.setText(f"示例：{example}.{self.fmt_combo.currentText()}")

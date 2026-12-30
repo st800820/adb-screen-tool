@@ -184,21 +184,31 @@ class TouchSession:
             self.sock.sendall(data)
 
     def drain(self):
-        """读掉设备回发消息（剪贴板等），防止接收缓冲堆积。"""
-        if not self.sock:
-            return
-        try:
-            self.sock.setblocking(False)
-            while True:
-                try:
-                    if not self.sock.recv(65536):
+        """读掉设备回发消息（剪贴板等），防止接收缓冲堆积。
+
+        v1.20.0（#8）：与 `_send_touch` 共用 `_lock`，try/finally 保证异常后
+        恢复 blocking 与超时；否则后续 sendall 可能报 BlockingIOError。
+        """
+        with self._lock:
+            s = self.sock
+            if s is None:
+                return
+            try:
+                s.setblocking(False)
+                while True:
+                    try:
+                        if not s.recv(65536):
+                            break
+                    except BlockingIOError:
                         break
-                except BlockingIOError:
-                    break
-            self.sock.setblocking(True)
-            self.sock.settimeout(1.0)
-        except OSError:
-            pass
+            except OSError:
+                pass
+            finally:
+                try:
+                    s.setblocking(True)
+                    s.settimeout(1.0)
+                except OSError:
+                    pass
 
     def tap(self, x, y):
         self._send_touch(ACTION_DOWN, x, y)

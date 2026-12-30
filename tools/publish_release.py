@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""发布 ADB Screen Tool v1.19.1 到 GitHub（走 REST API，绕开 git 传输层被代理阻断的问题）。
+"""发布 ADB Screen Tool v1.20.0 到 GitHub（走 REST API，绕开 git 传输层被代理阻断的问题）。
 
-上一 GitHub Release 为 v1.19.0；本版为热修版：录屏真机验证 + 代码审查 #1~#6 修复 +
-CI 去重与依赖锁版本 + 发版脚本超时/重试/幂等。
+上一 GitHub Release 为 v1.19.1；本版为体验与工程化版：真投屏握手异步化、drain_control 锁、
+_feed 解耦、ControlPage 拆分 + ruff、离屏 UI 冒烟进 CI。
 
 流程：
   1. 从 stdin 管道读 github.com 的 PAT（只在内存中出现，不落盘、不入 argv）
@@ -26,7 +26,7 @@ import urllib.request
 
 OWNER = "st800820"
 REPO = "adb-screen-tool"
-TAG = "v1.19.1"
+TAG = "v1.20.0"
 API = f"https://api.github.com/repos/{OWNER}/{REPO}"
 UPLOAD = f"https://uploads.github.com/repos/{OWNER}/{REPO}/releases"
 
@@ -36,7 +36,7 @@ PROJECT = os.environ.get(
     "PUBLISH_PROJECT",
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 EXE = os.environ.get("PUBLISH_EXE",
-                     os.path.join(PROJECT, "output", "ADB_Screen_Tool_v1.19.1.exe"))
+                     os.path.join(PROJECT, "output", "ADB_Screen_Tool_v1.20.0.exe"))
 ASSET_NAME = "ADB_Screen_Tool.exe"
 API_TIMEOUT = 600        # 普通 API 调用
 UPLOAD_TIMEOUT = 1200    # exe 资产上传：v1.19.0 实测 58MB 经代理 238s，留 5 倍余量
@@ -88,7 +88,9 @@ FILES = [
     ("tests/test_mp4mux_smoothing.py", "tests/test_mp4mux_smoothing.py", "100644"),
     ("tests/test_publish_release_units.py", "tests/test_publish_release_units.py", "100644"),
     ("tests/test_scrcpy_mirror_units.py", "tests/test_scrcpy_mirror_units.py", "100644"),
+    ("tests/test_scrcpy_mirror_v120.py", "tests/test_scrcpy_mirror_v120.py", "100644"),
     ("tests/test_scrcpy_record_units.py", "tests/test_scrcpy_record_units.py", "100644"),
+    ("tests/test_ui_smoke.py", "tests/test_ui_smoke.py", "100644"),
     ("tests/test_strict_mp4.py", "tests/test_strict_mp4.py", "100644"),
     ("tests/test_system_tools_parse.py", "tests/test_system_tools_parse.py", "100644"),
     ("docs/03_UI设计说明.md", "docs/03_UI设计说明.md", "100644"),
@@ -114,6 +116,8 @@ FILES = [
      "docs/20261225_v1.19.0_代码审查与下一步改进计划.md", "100644"),
     ("docs/20261225_v1.19.1_录屏验证与审查修复验收报告.md",
      "docs/20261225_v1.19.1_录屏验证与审查修复验收报告.md", "100644"),
+    ("docs/20261225_v1.20.0_体验与工程化验收报告.md",
+     "docs/20261225_v1.20.0_体验与工程化验收报告.md", "100644"),
     ("assets/app.ico", "assets/app.ico", "100644"),
     ("assets/app-logo.png", "assets/app-logo.png", "100644"),
     ("assets/app-logo-full.png", "assets/app-logo-full.png", "100644"),
@@ -127,59 +131,51 @@ FILES = [
 DELETES = ()
 
 COMMIT_MESSAGE = (
-    "fix(v1.19.1): 录屏验证与代码审查修复 #1~#6（脚本注入/text_visible/配置原子写/"
-    "非 ASCII 安装/scrcpy serial/stdout drain）；CI 去重与依赖锁版本；发版脚本超时重试幂等"
+    "feat(v1.20.0): 真投屏握手异步化 / drain_control 锁 / _feed 解耦；"
+    "ControlPage 拆分 + ruff；离屏 UI 冒烟进 CI"
 )
 
-RELEASE_BODY = """## v1.19.1
+RELEASE_BODY = """## v1.20.0
 
-**录屏真机验证 + 代码审查热修 6 项 + 工程护栏**。单文件、免安装、内置 adb 与 ffmpeg，约 55.7 MB。
-（上一 GitHub Release 为 v1.19.0。）
+**体验与工程化**：真投屏握手异步化、控制通道锁与管道解耦、远程控制页拆分、CI 静态检查与离屏 UI 冒烟。
+单文件、免安装、内置 adb 与 ffmpeg，约 55.7 MB。（上一 GitHub Release 为 v1.19.1。）
 
-### 一、录屏可用性真机验证
+### 一、真投屏与触控镜像体验（#7）
 
-- scrcpy 录制引擎在 Z93A 盒子（Android 11，未 root）与小米手机（Android 14，USB）实测可用：
-  严格 MP4 容器校验通过、恒定帧率（CFR）、ffmpeg 全片解码 0 错、faststart 后 `moov` 位于 `mdat` 之前、
-  音频轨有帧、录制结束无残留 server 进程。
-- 复测：Z93A 8 秒带音频 179 帧 / 21.1 fps / 最长帧间隔 0.05 s。
-- 说明：编码器只在画面变化时出帧，静止画面帧率低属正常；录制页会按帧率与帧间隔分级提示
-  （编码器欠载 / 帧空洞 / 可用 / 正常）。
+- 真投屏 / 触控镜像的 scrcpy 握手（wm size、推 server、端口转发、握手、启动 ffmpeg）从 UI 线程迁到后台 Worker：
+  打开窗口不再冻结 1.7~2.3 s（Z93A 真机实测构造 0.008 s）；连接期间画质下拉与重连按钮禁用。
+- 切画质 / 重连 / 关窗用代次计数与关闭标志处理竞态，过期握手结果立即停掉会话，不留残留 server 或业务线程。
+- 鼠标点击与拖拽滑动改走对话框专属单线程池（保序），UI 线程不再等待 220 ms 滑动或 ~1 s 的 adb input 回退。
 
-### 二、代码审查修复（v1.19.1）
+### 二、稳定性修复（#8 / #9）
 
-1. **自动化脚本命令注入**：`input text` 改为单引号安全引用（内部单引号转义），拒绝换行/制表符等控制字符；
-   条件 `package_running` 的包名必须匹配包名格式并在运行时二次校验；`run_script` 入口重新校验整份脚本
-   （导入他人脚本 JSON 也不会执行非法步骤）。
-2. **`text_visible` 旧 XML 假阳性**：dump 前先删除旧文件，dump 报错直接判未出现，且要求读到 `<hierarchy>` 文档。
-3. **配置原子写**：写临时文件 + fsync + 旧文件备份 `config.json.bak` + `os.replace` 原子替换；
-   配置损坏时先备份为 `config.corrupt.json`，优先从 `.bak` 恢复，避免脚本/预设/已知设备静默丢失。
-4. **非 ASCII 安装路径**：单机安装与批量安装统一暂存到 ASCII 临时文件后安装并自动清理；
-   设备端回退文件名清洗为 ASCII（保留扩展名）。中文目录、中文文件名 APK 真机安装通过。
-5. **scrcpy 会话归属**：推 server jar、端口转发、结束进程、移除转发全部使用会话显式 serial，
-   多设备或 `adb.serial` 未设置时不再推错设备 / 清理落空。
-6. **server 输出排空**：后台线程持续读取 scrcpy server 输出（保留最近 100 行供诊断），
-   长时间录制不再有管道写满阻塞的风险。
+- `drain_control` 与触控发送共用锁，并用 `try/finally` 保证异常后恢复 blocking 与超时，避免控制 socket 卡在非阻塞模式；触控镜像的 `drain` 同样修复。
+- 真投屏写 ffmpeg 管道改为有界队列 + 独立写线程：读 socket 线程不再阻塞在 `stdin.write`；
+  队列满时丢最旧视频帧、保留 SPS/PPS 配置帧；写失败立即标记 `stream_error`；
+  停止时先终止 ffmpeg 再回收写线程，避免管道写满导致的退出卡死。
 
-### 三、工程护栏
+### 三、工程化（#12 / #13）
 
-- **CI 去重**：按 commit sha 设置 concurrency，main 与 tag 指向同一提交时只跑一套；
-- **依赖锁版本**：`requirements.txt` 锁定 PySide6-Essentials / shiboken6 / PyInstaller / Pillow 等 8 个包的实测版本；
-- **发版脚本**：上传超时 1200 s、失败自动清理残留并重试；内容未变复用远端对象、树未变跳过提交、
-  标签 / Release / 资产已是最新则跳过；支持 `--resume-upload` 只补传资产。
-- **单元测试**：59 → 91（新增配置存储、adb 安装/推送、scrcpy 会话、发版脚本 4 个测试文件 32 项）。
+- `ControlPage` 从 3,034 行拆为 1,140 行主模块 + `control_dialogs/`（5 个对话框）+ `control_mixins/script.py`，
+  旧导入路径与 `adbtool.*` 导出保持兼容；真投屏页亮暗渲染逐像素 0 差异。
+- `requirements.txt` 锁定 `ruff==0.14.10`，CI 与 `tools/ci_check.py` 增加
+  `ruff check --select E4,E7,E9,F src tests tools`；修复 26 处既有诊断后全仓 0 错误。
+- 新增 `tests/test_ui_smoke.py`（5 项，offscreen + stub adb，不依赖设备），随 CI 单测自动运行；
+  真机端到端继续保留为手动 / 夜间任务。
 
 ### 四、验证
 
-- 单元测试 **91/91**；`tools/ci_check.py`（语法编译 + 单测 + 亮/暗 28 张离屏渲染）通过。
-- 真机端到端回归 44/44；修复专项探针 12/12；中文路径 APK 单机安装 6.0 s、批量 5.7 s 均 Success。
-- exe 冒烟：`--ffmpeg-test`、`--selftest-net`、`--render` 亮/暗各 14 张、
-  `--check --with-record`（截屏 + 录屏全部通过）、`--scrcpy-test` 6.00 s / 57 帧 / 9.5 fps 全过。
+- 单元测试 **104/104**（+13），ruff 0 错误，`tools/ci_check.py` 全过（compileall + lint + 单测 + 亮暗 28 张渲染）。
+- 真机端到端回归 **44/44**；v1.20 专项探针 **7/7**（异步握手 0.008 s、20 次 drain、拖拽 0.0023 s、
+  8 s 连续流 24 帧 0 丢帧、8 次切画质/关窗无残留 server、触控镜像 3 次开关无残留）。
+- exe 冒烟：`--ffmpeg-test`、`--render` 亮/暗各 14 张、`--check --with-record`（截屏 + 录屏全部通过）、
+  `--scrcpy-test 6 mp4`（6.20 s / 52 帧 / 8.4 fps）全过；`--selftest-net` 因本机代理临时 504 未过（源码版与 curl 同失败）。
 
 ### 五、已知限制
 
-- 真投屏握手仍在 UI 线程同步、写解码管道无超时等体验项排 v1.20.0。
-- 脚本 `input text` 仅支持 ASCII；`text_visible` 依赖 uiautomator（全屏视频界面可能取不到文本节点）。
-- 内部音频捕获仅 Android 11+ 且取决于厂商系统；录制页按设备能力禁用并说明。
+- 真投屏帧率受设备编码器与画面变化影响；解码管道滞后时主动丢旧视频帧属预期（`feed_dropped` 可供诊断）。
+- `ControlPage.__init__` 仍为 457 行；历史 `except Exception` / `except: pass` 清理排后续版本。
+- 同设备「同时录制 + 真投屏」、硬解探测与 `adb pair` 真机实测仍未做。
 
 > 本软件仅用于自有设备的运维与调试；使用者需自行确保操作符合所在组织的合规要求。
 """

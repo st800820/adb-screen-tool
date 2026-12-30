@@ -148,9 +148,6 @@ class DeviceProbe:
         chars = (p.get("characteristics") or "").lower()
         category = (p.get("category") or "").lower()
         model = (p.get("model") or "")
-        board = (p.get("platform") or "").lower()
-        boot_hw = (p.get("boot_hw") or "").lower()
-        hw = (p.get("hardware") or "").lower()
         name = (p.get("product_name") or "").lower()
         reason = []
 

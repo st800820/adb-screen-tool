@@ -21,7 +21,6 @@
 """
 
 import os
-import shutil
 import struct
 import tempfile
 from pathlib import Path

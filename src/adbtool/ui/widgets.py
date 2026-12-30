@@ -129,9 +129,9 @@ class CollapsibleSection(QWidget):
         self.bl.addWidget(w, stretch)
         return w
 
-    def add_layout(self, l):
-        self.bl.addLayout(l)
-        return l
+    def add_layout(self, layout):
+        self.bl.addLayout(layout)
+        return layout
 
     def set_expanded(self, on: bool):
         self.btn.setChecked(bool(on))
@@ -185,9 +185,9 @@ class Card(QFrame):
         self.v.addWidget(w, stretch)
         return w
 
-    def add_layout(self, l):
-        self.v.addLayout(l)
-        return l
+    def add_layout(self, layout):
+        self.v.addLayout(layout)
+        return layout
 
 
 class CopyChip(QLabel):

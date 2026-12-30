@@ -19,7 +19,6 @@ resources.arsc 才能拿到）。设备端也没有 aapt/unzip 可用。
 """
 
 import struct
-import zipfile
 import zlib
 
 CHUNK_XML = 0x0003

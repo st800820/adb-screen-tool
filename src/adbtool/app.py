@@ -153,7 +153,8 @@ class MainWindow(QMainWindow):
         self.dev_chip = CopyChip("未连接设备", "#6B7280", "#EEF1F6")
         self.mac_chip = CopyChip("", "#475569", "#F1F5F9")
         self.mac_chip.setVisible(False)
-        notice = lambda msg: self.banner.show_msg(msg, "ok", 2600)
+        def notice(msg):
+            self.banner.show_msg(msg, "ok", 2600)
         self.dev_chip.set_notifier(notice)
         self.mac_chip.set_notifier(notice)
         lay.addWidget(self.adb_chip)
@@ -771,7 +772,7 @@ class MainWindow(QMainWindow):
         """检查 GitHub 最新 Release；发现新版本时提示下载。"""
         def job():
             req = urllib.request.Request(
-                f"https://api.github.com/repos/st800820/adb-screen-tool/releases/latest",
+                "https://api.github.com/repos/st800820/adb-screen-tool/releases/latest",
                 headers={"User-Agent": f"ADB-Screen-Tool/{APP_VERSION}",
                          "Accept": "application/vnd.github+json"})
             with urllib.request.urlopen(req, timeout=8) as resp:

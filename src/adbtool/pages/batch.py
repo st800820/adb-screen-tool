@@ -11,8 +11,7 @@ import time
 from PySide6.QtCore import Qt, QThreadPool
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QDialog, QWidget, QLabel, QPushButton, QLineEdit, QComboBox, QSpinBox, QCheckBox,
-    QVBoxLayout, QHBoxLayout, QTableWidget, QTableWidgetItem, QHeaderView, QFileDialog,
+    QDialog, QWidget, QLabel, QPushButton, QLineEdit, QComboBox, QSpinBox, QVBoxLayout, QHBoxLayout, QTableWidget, QTableWidgetItem, QHeaderView, QFileDialog,
     QMessageBox,
 )
 

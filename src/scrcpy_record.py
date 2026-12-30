@@ -28,7 +28,6 @@
     python src/adbtool.py --scrcpy-test <serial> [秒数] mp4 audio    # M3：带音频
 """
 
-import os
 import collections
 import selectors
 import socket

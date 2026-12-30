@@ -113,9 +113,9 @@ class RemoteDirDialog(QDialog):
             if not dirs:
                 # adb 版本不同错误前缀各异（adb.exe:/a:/error:），
                 # 按关键词匹配而非前缀
-                err = next((l for l in out.splitlines()
-                            if l.strip() and _parse_ls_line(l) is None
-                            and any(k in l.lower() for k in
+                err = next((line for line in out.splitlines()
+                            if line.strip() and _parse_ls_line(line) is None
+                            and any(k in line.lower() for k in
                                     ("not found", "error", "denied",
                                      "no such", "closed"))), None)
                 text = (f"读取失败：{err.strip()[:100]}" if err

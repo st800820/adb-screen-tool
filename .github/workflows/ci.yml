@@ -43,6 +43,9 @@ jobs:
       - name: 语法编译检查（src / tests / tools）
         run: python -m compileall -q src tests tools
 
+      - name: 静态检查（ruff，E4/E7/E9/F）
+        run: python -m ruff check --select E4,E7,E9,F src tests tools
+
       - name: 单元测试
         run: python -m unittest discover -s tests -v
 

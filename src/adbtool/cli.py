@@ -172,7 +172,7 @@ def cli_check(argv):
         print(report)
         if "--quiet" not in argv:
             try:
-                app = QApplication.instance() or QApplication(sys.argv)
+                QApplication.instance() or QApplication(sys.argv)
                 QMessageBox.warning(None, "ADB Screen Tool 自检",
                                     "自检过程异常：\n" + report[-1200:])
             except Exception:
@@ -298,7 +298,7 @@ def _cli_check(argv):
         pass
     if "--quiet" not in argv:
         try:
-            app = QApplication.instance() or QApplication(sys.argv)
+            QApplication.instance() or QApplication(sys.argv)
             box = QMessageBox()
             box.setWindowTitle("ADB Screen Tool 自检")
             box.setIcon(QMessageBox.Information if ok_all else QMessageBox.Warning)

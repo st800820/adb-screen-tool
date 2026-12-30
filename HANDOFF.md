@@ -1,8 +1,19 @@
 # HANDOFF — ADB Screen Tool
 
-> 当前版本：v1.19.1（**已发布**：功能修复提交 `50729dbd`，其后仅文档更新提交；tag/Release `v1.19.1`（Release id 497015228），资产 `ADB_Screen_Tool.exe` 58,431,100 字节，SHA-256 `3EBCB37B…AB36CBE8` 与本地一致；CI run 51741045844 test+build 全绿。本地 exe `output/ADB_Screen_Tool_v1.19.1.exe`）
+> 当前版本：v1.20.0（**本地已构建，待发布**：`output/ADB_Screen_Tool_v1.20.0.exe` 58,450,140 字节，SHA-256 `0CB903FD…8335966`；上一已发布版本 v1.19.1 = 提交 `0ca949c8` / Release id 497015228）
 > 仓库：https://github.com/st800820/adb-screen-tool  
 > 产品目标：好看、好用、稳定
+
+## v1.20.0 体验与工程化（2026-12-25，详见 `docs/20261225_v1.20.0_体验与工程化验收报告.md`）
+
+- **#7 真投屏握手异步化**：`control_dialogs/screen_mirror.py` `_start_all()` 改 Worker 异步（`_connect_mirror()` 在后台跑 wm size + 推 jar + forward + 握手），连接期禁用画质下拉/重连按钮，`_conn_gen` + `_closing` 丢弃过期回调并停掉残留 server；鼠标 tap/swipe 走对话框专属单线程 `_inject_pool` + Worker 信号回 UI 记脚本。`control_dialogs/touch_mirror.py` 同样异步化 `_start_session()` 与 `_release()`。真机 `.74` 构造 **0.008 s**（原 1.7~2.3 s），`_release` **0.0023 s**（原 220 ms+），8 次切画质/关窗打断无残留 server 与 `scrcpy-mirror-*` 线程。
+- **#8 `drain_control` 锁与异常恢复**：`scrcpy_mirror.py` 与 `scrcpy_touch.py` 的 drain 与 touch 发送共用锁，`try/finally` 保证 `OSError` 后恢复 blocking + timeout；真机 20 次 drain + tap 无 `BlockingIOError`。
+- **#9 `_feed` 解耦**：`scrcpy_mirror.py` 新增有界队列（容量 8）+ 独立写线程 + `feed_dropped`，读 socket 线程永不阻塞 `stdin.write`；满时丢最旧视频帧、保留 SPS/PPS 配置帧；写失败立即标 `stream_error`；`stop()` 先终止 ffmpeg 再 join 写线程（解除可能阻塞的 write）。
+- **#12 `ControlPage` 拆分 + lint**：3,034 行 → `control.py` **1,140 行**（<1,500）+ `control_dialogs/`（`script_step` 295 / `touch_mirror` 272 / `screen_mirror` 355 / `package_pick` 67 / `system_tools` 667）+ `control_mixins/script.py` 432；`control.py` 用 `__all__` 兼容导出，`07_远程控制.png` 亮暗渲染逐像素 0 差异。`requirements.txt` 锁 `ruff==0.14.10`，CI 与 `tools/ci_check.py` 加 `ruff check --select E4,E7,E9,F src tests tools`，修复 26 处既有诊断后全仓 0 错误。
+- **#13 离屏 UI 冒烟进 CI**：新增 `tests/test_ui_smoke.py`（5 项，stub adb + offscreen + 临时 config.json），随 CI 单测自动运行；覆盖 14 页构建、拆分导出、小对话框、真投屏/触控镜像慢握手不阻塞 UI。
+- **验收**：单测 **104/104**（+13：`test_scrcpy_mirror_v120` 8、`test_ui_smoke` 5）；`tools/ci_check.py` `[OK]`；真机 `temp/v119_tv_test.py` **44/44**；真机 `temp/v120_mirror_probe.py` **7/7**（异步握手 0.008 s、drain 20 次、拖拽 0.0023 s、8 s 连续流 24 帧 0 丢帧、8 次切画质/关窗无残留、触控镜像 3 次开关无残留）。
+- exe `output/ADB_Screen_Tool_v1.20.0.exe`（58,450,140 字节，SHA-256 `0cb903fd5935008efe46288032f3afda4a632a626c431f5bdbc007aef8335966`）：`--ffmpeg-test` [OK]、`--render` 亮暗各 14 张、`--check --with-record` 全部通过（截屏 2,477,427 B；screenrecord 81,826 B / 2 帧 / 5.0 s）、`--scrcpy-test 6 mp4` 6.20 s / 52 帧 / 8.4 fps / max_gap 0.12 s；`--selftest-net` 因本机代理对 GitHub API 返回 504（源码 CLI 与 curl 同失败）环境性未过，待网络恢复复验。
+- **待发布**：沿用既有 classic PAT 执行 `tools/publish_release.py --token-stdin`（TAG/EXE/FILES/说明已升 v1.20.0）；发布后核对资产 digest `sha256:0cb903fd…8335966`、大小 58,450,140、CI 单套全绿。
 
 ## v1.19.1 录屏验证 + 审查修复 #1~#6 + 发版脚本/CI/依赖/单测（2026-12-25，详见 `docs/20261225_v1.19.1_录屏验证与审查修复验收报告.md`）
 
