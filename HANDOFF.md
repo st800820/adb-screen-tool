@@ -1,6 +1,6 @@
 # HANDOFF — ADB Screen Tool
 
-> 当前版本：v1.20.0（**本地已构建，待发布**：`output/ADB_Screen_Tool_v1.20.0.exe` 58,450,140 字节，SHA-256 `0CB903FD…8335966`；上一已发布版本 v1.19.1 = 提交 `0ca949c8` / Release id 497015228）
+> 当前版本：v1.20.0（**已发布**：提交 `d03565e3`，tag/Release `v1.20.0`（Release id 504645682），资产 `ADB_Screen_Tool.exe` 58,450,140 字节，SHA-256 `0CB903FD…8335966` 与本地一致；CI run 52862044115 test+build 全绿。本地 exe `output/ADB_Screen_Tool_v1.20.0.exe`）
 > 仓库：https://github.com/st800820/adb-screen-tool  
 > 产品目标：好看、好用、稳定
 
@@ -13,7 +13,7 @@
 - **#13 离屏 UI 冒烟进 CI**：新增 `tests/test_ui_smoke.py`（5 项，stub adb + offscreen + 临时 config.json），随 CI 单测自动运行；覆盖 14 页构建、拆分导出、小对话框、真投屏/触控镜像慢握手不阻塞 UI。
 - **验收**：单测 **104/104**（+13：`test_scrcpy_mirror_v120` 8、`test_ui_smoke` 5）；`tools/ci_check.py` `[OK]`；真机 `temp/v119_tv_test.py` **44/44**；真机 `temp/v120_mirror_probe.py` **7/7**（异步握手 0.008 s、drain 20 次、拖拽 0.0023 s、8 s 连续流 24 帧 0 丢帧、8 次切画质/关窗无残留、触控镜像 3 次开关无残留）。
 - exe `output/ADB_Screen_Tool_v1.20.0.exe`（58,450,140 字节，SHA-256 `0cb903fd5935008efe46288032f3afda4a632a626c431f5bdbc007aef8335966`）：`--ffmpeg-test` [OK]、`--render` 亮暗各 14 张、`--check --with-record` 全部通过（截屏 2,477,427 B；screenrecord 81,826 B / 2 帧 / 5.0 s）、`--scrcpy-test 6 mp4` 6.20 s / 52 帧 / 8.4 fps / max_gap 0.12 s；`--selftest-net` 因本机代理对 GitHub API 返回 504（源码 CLI 与 curl 同失败）环境性未过，待网络恢复复验。
-- **待发布**：沿用既有 classic PAT 执行 `tools/publish_release.py --token-stdin`（TAG/EXE/FILES/说明已升 v1.20.0）；发布后核对资产 digest `sha256:0cb903fd…8335966`、大小 58,450,140、CI 单套全绿。
+- **发布**：沿用既有 classic PAT 执行 `tools/publish_release.py --token-stdin`，一次成功——提交 `d03565e3`（99 文件：复用 62、新上传 37）、main、tag `v1.20.0`、Release id 504645682、资产 id 974681780（digest `sha256:0cb903fd…8335966` 与本地一致）；CI run 52862044115 success（锁定依赖安装 + compileall + ruff + 104 单测 + 28 张渲染 + 打包 exe + `--ffmpeg-test`），`concurrency: ci-${{ github.sha }}` 生效（main+tag 两次 push 保留 1 套，另 1 套 cancelled）。Windows runner 排队约 22 分钟后启动，库状态与本地模拟检出（99 文件 104/104）一致。
 
 ## v1.19.1 录屏验证 + 审查修复 #1~#6 + 发版脚本/CI/依赖/单测（2026-12-25，详见 `docs/20261225_v1.19.1_录屏验证与审查修复验收报告.md`）
 
