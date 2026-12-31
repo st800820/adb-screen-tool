@@ -106,11 +106,9 @@ jobs:
             gh release create $tag --title $tag --notes $notes
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          # 复制成目标资产名后直接上传：避免 PowerShell 下 '路径#资产名' 被 gh 误解析
-          Copy-Item "output/$env:EXE_NAME" "output/ADB_Screen_Tool.exe" -Force
-          gh release upload $tag "output/ADB_Screen_Tool.exe" --clobber
+          # gh release upload 在 GitHub Windows runner(MinTTY) 读本地大文件会报
+          # "Incorrect function"；改用项目自有的 REST 上传器（支持超时重试与 digest 回验）。
+          # 凭据仅由 GITHUB_TOKEN 经 stdin 注入，不落盘、不入 argv。
+          $payload = "protocol=https`nhost=github.com`nusername=x-access-token`npassword=$env:GH_TOKEN`n`n"
+          $payload | python tools/publish_release.py --token-stdin --resume-upload
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # 回验 API digest 与本地 SHA-256 一致
-          $digest = (gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" --jq '.assets[] | select(.name=="ADB_Screen_Tool.exe") | .digest')
-          Write-Host "远端资产 digest=$digest 本地 sha256=$env:EXE_SHA256"
-          if ($digest -ne "sha256:$env:EXE_SHA256") { Write-Error "资产 digest 与本地构建不一致"; exit 1 }
