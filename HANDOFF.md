@@ -12,7 +12,7 @@
 | v1.22.0 | 交付可信度（14 页脱敏图解）+ 高频运维补齐（备份/清除加速/扫描/5037/心跳） | `18f08281` → `b61a7aae` / Release `504889834` / CI `52899706419` |
 | v1.21.0 | except 治理审计、scrcpy 会话互斥、硬解实跑探测、`adb pair` 校验与 CLI | `da6a4ab5` → `00456021` / Release `504793277` / CI `52884314003` |
 
-本地当前产物：`output/ADB_Screen_Tool_v1.24.0.exe`（与 Release 资产同 digest）；各版验收证据见 `docs/202612*_v1.*_验收报告.md`，技术决策见 `DECISIONS.md`（D-001~D-085），风险见 `RISKS.md`（R-001~R-113）。
+本地当前产物：`output/ADB_Screen_Tool_v1.24.0.exe`（与 Release 资产同 digest）；当前版验收证据见 `docs/20261231_v1.24.0_验收报告.md`，历史各版细节见 `DECISIONS.md`（D-001~D-085）与远端仓库 `docs/`，风险见 `RISKS.md`（R-001~R-113）。
 
 ## 2. 架构与关键实现
 
@@ -38,7 +38,7 @@
 - 构建：`.venv/Scripts/python.exe build.py`（venv 已重指向 `E:\workbuddy\versions\5.14.2\resources\vendor\python`）；依赖见 `requirements.txt`。
 - USB：`985465d0` 小米 2107119DC / Android 14（MIUI 锁屏，未解锁时 `--check` 截屏 0 字节；无线 TLS `adb-985465d0-25GsCg._adb-tls-connect._tcp`，`adb pair` 正向实测已闭环）。
 - 局域网：`192.168.76.113:5555` / `.120:5555` Z93A / RK3568B2 / Android 11（定制 TV ROM，无无线调试配对）；`268a3d5d` 小米 24129PN74C / Android 14；`192.168.76.72:5555` BAOFENG_TV / Android 6 / `su0` root（用户备份验证机，常离线，重连失败为 TCP 10060）；`.145` S905L3_776 root（录屏主力机，常离线）。
-- 临时目录 `temp/` 仅保留 `platform-tools/`、空 `dist/`、`build/` 与根目录探针 `.py` 脚本；其余中间产物已清理。
+- 临时目录 `temp/` 仅保留 `platform-tools/`、空 `dist/`、`build/` 与 6 个当前复验/发布脚本（`strict_mp4_check.py`、`v119_tv_test.py`、`v124_*.py`）；其余探针、截图录像与中间产物已清理。
 
 ## 5. 后续改进规划（v1.24.0 之后）
 
@@ -62,6 +62,6 @@
 
 分区挂载、默认桌面强制切换、MAC 修改、固件定制/updateEx/fastboot 刷写、同设备 scrcpy 并发会话（设备端限制，已以显式互斥替代）、触控视频流镜像解码器、蓝牙只读管理、脚本扩展目录、系统装饰补齐、短信/联系人等隐私数据。
 
-## 6. 版本索引（历史细节见 `docs/` 对应验收报告）
+## 6. 版本索引（历史细节见 `DECISIONS.md` 与远端仓库 `docs/`）
 
 v1.14.2 录像打不开双根因 + 内置 ffmpeg；v1.15 深色模式/触控镜像/多设备并行；v1.16 录制平滑与布局；v1.17 界面系统化 + 首页 + 电视真机修复；v1.18 P0 三独立页 + P1 应用详情/系统工具 + P2 工程拆分与 CI；v1.19 真投屏/脚本/批量运维 + 审查热修；v1.20 真投屏异步化 + 体验工程化；v1.21 债务清理与稳定性；v1.22 交付可信度 + 高频运维；v1.23 工程健康第二轮 + root 备份闭环；v1.24 scrcpy 2.4 → 5.2 灰度升级。
