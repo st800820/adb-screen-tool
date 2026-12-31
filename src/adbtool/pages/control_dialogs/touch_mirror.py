@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...core.adb import Worker, _keep
-from ...core.paths import asset_path
+from ...core.paths import scrcpy_asset
 
 
 class TouchMirrorDialog(QDialog):
@@ -108,7 +108,7 @@ class TouchMirrorDialog(QDialog):
             from scrcpy_touch import TouchSession
             s = TouchSession(
                 self.main.adb, self.main.serial,
-                asset_path("scrcpy-server.jar"), self.wh[0], self.wh[1])
+                scrcpy_asset(), self.wh[0], self.wh[1])
             s.start()
             return s
 

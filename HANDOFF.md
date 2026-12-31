@@ -1,7 +1,14 @@
 # HANDOFF — ADB Screen Tool
 
-> 当前版本：v1.23.0（**已发布**：功能提交 `34308113`，tag/Release `v1.23.0`（Release id 504953025），资产 `ADB_Screen_Tool.exe` 58,555,877 字节，SHA-256 `3b73f3e6…808f12` 与本地一致；CI run 52909011797 test+build 全绿。本地 exe `output/ADB_Screen_Tool_v1.23.0.exe`；详见 `docs/20261231_v1.23.0_验收报告.md`）
-> 上一已发布版本：v1.22.0（功能提交 `18f08281`，最终 main/tag `b61a7aae`，Release id 504889834，资产 `ADB_Screen_Tool.exe` 58,495,629 字节，SHA-256 `5db901f5…48d76`；CI run 52899706419 success）
+> 当前版本：v1.24.0（**本地构建完成，GitHub 发布待有效凭据**：内嵌 scrcpy server 2.4 → 5.2 灰度升级；本地 exe `output/ADB_Screen_Tool_v1.24.0.exe` 59,290,758 字节，SHA-256 `5123375e…63459`；单测 143/143、本地 CI 与模拟检出全过；旧 PAT 返回 401 Bad credentials，待用户提供新 PAT 后运行 `python temp/v124_do_publish.py` 完成发布；详见 `docs/20261231_v1.24.0_验收报告.md`）
+> 上一已发布版本：v1.23.0（功能提交 `34308113`，tag/Release `v1.23.0`（Release id 504953025），资产 `ADB_Screen_Tool.exe` 58,555,877 字节，SHA-256 `3b73f3e6…808f12` 与本地一致；CI run 52909011797 test+build 全绿）
+
+## v1.24.0 scrcpy 灰度升级 2.4 → 5.2（2026-12-31）
+
+- **双版本共存**：`assets/scrcpy-server.jar`（2.4，69,007 B）与 `assets/scrcpy-server-v5.2`（5.2，734,678 B，官方 SHA-256 `24c077cb…e56`）同时打包；设备端路径分离（`/data/local/tmp/scrcpy-server.jar` 与 `/data/local/tmp/scrcpy-server-v5.2.jar`），`ADBTOOL_SCRCPY_VERSION=2.4` 一键回退。
+- **协议适配**：新增 `src/scrcpy_protocol.py`；`server_cmd` 首参按版本严格匹配；2.4 握手 12B / 5.2 握手 4B + 12B session 头（无 payload，宽高在头内）；帧标志位 2.4 `bit63=config/bit62=key`、5.2 `bit63=session/bit62=config/bit61=key`；流中旋转重发 session 头被吞掉并更新宽高。
+- **真机灰度**：`.74` 无线 TLS（A14）6/6、`268a3d5d`（A14/37）6/6、`.113`（A11）6/6、`.120`（A11）5/6（音频偶发超时，首轮 6/6）、`.72`（A6）raw/mp4 通过后设备离线；2.4 回退均可用。exe 默认 5.2 与 2.4 回退真机录制均通过 `strict_mp4_check`。
+- **合规与验证**：`NOTICE` 补 scrcpy Apache-2.0 声明；单测 143/143（+7）、ruff 0 错、双审计 0 违规、28 张渲染、本地 CI 全过；`adb pair` 正向实测已于 `.74`（Android 14）闭环，见 `.workbuddy/memory/2026-12-31.md`。
 
 ## v1.23.0 工程健康第二轮 + root 真机闭环（2026-12-31）
 

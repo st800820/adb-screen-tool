@@ -22,7 +22,7 @@ from ..core.constants import REC_SEG_MAX
 from ..core.media import (
     analyze_mp4_video, ffmpeg_decode_check, normalize_mp4_cfr, strict_check_mp4,
 )
-from ..core.paths import asset_path
+from ..core.paths import scrcpy_asset
 from ..core.utils import human_size
 from ..ui.widgets import (
     BasePage, Card, CollapsibleSection, DateTimePicker, MetricCard, add_page_header, hline,
@@ -910,7 +910,7 @@ class RecordPage(BasePage):
 
         def job():
             errors = []
-            rec = ScrcpyRecorder(self.adb, serial, asset_path("scrcpy-server.jar"))
+            rec = ScrcpyRecorder(self.adb, serial, scrcpy_asset())
             self._rec = rec
             self._last_vframes = 0
             self._stall_sec = 0

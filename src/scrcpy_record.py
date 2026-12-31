@@ -3,7 +3,9 @@
 
 设计要点
 --------
-- 只内嵌 `scrcpy-server.jar`（scrcpy 2.4，约 69KB），不引入 SDL/FFmpeg，保持单文件。
+- 内嵌设备端 `scrcpy-server.jar`（2.4，69KB）与 `scrcpy-server-v5.2`（5.2，735KB），
+  默认 5.2，可用环境变量 `ADBTOOL_SCRCPY_VERSION=2.4` 回退；不引入 SDL，保持单文件。
+- 双版本协议差异（首参、握手头、帧标志位、session 包）统一由 `scrcpy_protocol.py` 描述。
 - 三种路径：
   - `mode="raw"`（M1）：`raw_stream=true`，server 去掉全部协议头，socket 直出
     H.264 Annex-B 裸流，直接落盘（探活字节后即码流）。
@@ -40,12 +42,12 @@ import random
 from pathlib import Path
 
 from mp4mux import H264Mp4Muxer
+from scrcpy_protocol import active_version, get_protocol, parse_session_header
 from scrcpy_session import (REMOTE_JAR, pkill_scoped, push_server_locked,
                             server_cmd, session_begin, session_end)
 
 REMOTE_JAR = REMOTE_JAR  # 对外兼容旧导入
-# scrcpy 帧头 PTS 字段（u64）高两位是标志位：bit63=config 包，bit62=关键帧；
-# 低 56 位才是真实 PTS（微秒）。实测 Android 14 / Amlogic 均如此。
+# 2.4 帧头标志位（保留供旧逻辑/测试引用）；5.2 由 self.spec 决定，见 scrcpy_protocol.py
 _FLAG_CONFIG = 1 << 63
 _FLAG_KEY = 1 << 62
 _PTS_MASK = ~(_FLAG_CONFIG | _FLAG_KEY)
@@ -66,10 +68,13 @@ class ScrcpyRecorder:
     # ScrcpyMirror 用它做鼠标直控，录制器不需要。
     CONTROL = False
 
-    def __init__(self, adb, serial: str, jar_path: Path):
+    def __init__(self, adb, serial: str, jar_path: Path, version=None):
         self.adb = adb
         self.serial = serial
         self.jar_path = Path(jar_path)
+        self.spec = get_protocol(version or active_version())   # 协议规格（2.4 / 5.2）
+        self.version = self.spec.version
+        self._meta_ready = False            # 5.2 需等首个 session 包才拿到宽高
         self.server_proc = None
         self.sock = None          # 视频 socket
         self.audio_sock = None    # 音频 socket（M3）
@@ -121,7 +126,8 @@ class ScrcpyRecorder:
     def push_server(self):
         if not self.jar_path.exists():
             raise ScrcpyError(f"缺少 server jar：{self.jar_path}")
-        push_server_locked(self.adb, self.serial, self.jar_path, ScrcpyError, REMOTE_JAR)
+        push_server_locked(self.adb, self.serial, self.jar_path, ScrcpyError,
+                           self.spec.remote_jar)
 
     def _free_port(self) -> int:
         s = socket.socket()
@@ -186,9 +192,10 @@ class ScrcpyRecorder:
             f"max_fps={max_fps}",
         ]
         if mode == "raw":
-            # M1：关闭全部协议头，码流直出
+            # M1：关闭全部协议头，码流直出（2.4 / 5.2 均支持 raw_stream=true）
             args.append("raw_stream=true")
-        cmd = server_cmd(self.adb, self.serial, self.scid, args, REMOTE_JAR)
+        cmd = server_cmd(self.adb, self.serial, self.scid, args,
+                         self.spec.remote_jar, version=self.version)
         self.server_proc = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL, startupinfo=self.adb._startupinfo())
@@ -261,21 +268,38 @@ class ScrcpyRecorder:
 
     def _handshake_meta(self, audio: bool):
         """mp4 模式握手。注意顺序：audio=true 时必须先把音频 socket 也连上，
-        server 在 DesktopConnection.open 里顺序 accept，两条连完才开始发任何数据。"""
+        server 在 DesktopConnection.open 里顺序 accept，两条连完才开始发任何数据。
+
+        2.4：视频头 12B（codec id + width + height），握手即可初始化下游；
+        5.2：视频头 4B（仅 codec id），紧跟 12B session 头（flags+width+height，无载荷）。
+        """
         if audio:
             self.audio_sock, extra = self._connect_ready(8, expect_dummy=False)
         name = self._recv_exact(self.sock, 64, stall=5)
         if name is None:
             raise ScrcpyError("连接被关闭（未收到设备名）")
         self.device_name = name.rstrip(b"\x00").decode("utf-8", "replace")
-        meta = self._recv_exact(self.sock, 12, stall=5)
+        meta = self._recv_exact(self.sock, self.spec.header_meta_len, stall=5)
         if meta is None:
             raise ScrcpyError("连接被关闭（未收到 codec meta）")
         codec = meta[:4].decode("latin-1")
         if codec != "h264":
             raise ScrcpyError(f"非 H.264 码流：{codec}")
-        self.width, self.height = struct.unpack(">II", meta[4:12])
+        self._init_streams()
+        if self.spec.header_meta_len >= 12:
+            self.width, self.height = struct.unpack(">II", meta[4:12])
+        else:
+            session = self._recv_exact(self.sock, 12, stall=5)
+            if session is None:
+                raise ScrcpyError("连接被关闭（未收到 session 元数据）")
+            parsed = parse_session_header(
+                int.from_bytes(session[:8], "big"),
+                int.from_bytes(session[8:12], "big"))
+            if parsed is None:
+                raise ScrcpyError("scrcpy 5.2 session 元数据非法")
+            _, self.width, self.height = parsed
         self._after_meta()
+        self._meta_ready = True
 
         if self.audio_sock is not None:
             head = extra + (self._recv_exact(self.audio_sock, 4 - len(extra), stall=8) or b"")
@@ -295,16 +319,34 @@ class ScrcpyRecorder:
         ScrcpyMirror：CONTROL=True，在这里连控制 socket。
         """
 
+    def _init_streams(self):
+        """初始化视频/音频收流半包状态（跨 pump 调用保持，不丢半帧）。"""
+        self._streams = {"v": {"sock": self.sock, "buf": bytearray(),
+                               "want": 12, "kind": "header"}}
+
     def _after_meta(self):
         """拿到 codec meta（self.width/self.height）后的初始化。
 
-        录制器：建 MP4 muxer 与收流解析状态；ScrcpyMirror 覆写为「起 ffmpeg 解码」。
+        录制器：建 MP4 muxer；ScrcpyMirror 覆写为「起 ffmpeg 解码」。
         """
         self._mux = H264Mp4Muxer(
             self.width, self.height, spool_dir=self._out_path.parent)
         self._t0 = time.time()
-        self._streams = {"v": {"sock": self.sock, "buf": bytearray(),
-                               "want": 12, "kind": "header"}}
+
+    def _on_session_header(self, pts_raw: int, size: int):
+        """处理 5.2 的 session 元数据（12B 头本身即全部，无 payload）。
+
+        更新宽高并通知子类，绝不把该头当作媒体帧喂给 mux/ffmpeg。
+        """
+        parsed = parse_session_header(pts_raw, size)
+        if parsed is None:
+            raise ScrcpyError(f"session 元数据异常（pts={pts_raw:#x} size={size}）")
+        _flags, width, height = parsed
+        self.width, self.height = width, height
+        self._on_session_meta(width, height)
+
+    def _on_session_meta(self, width: int, height: int):
+        """旋转/分辨率变化触发的 session 包钩子（默认仅更新宽高）。"""
 
     def _drop_audio(self, note: str):
         """音频不可用：关闭音频 socket，视频继续。"""
@@ -423,14 +465,24 @@ class ScrcpyRecorder:
         return self._bytes
 
     def _feed_stream(self, key, st, streams, sel):
-        """从缓冲里尽量解析完整帧。视频：config→参数集 / 数据→帧；
-        音频：config→AudioSpecificConfig / 数据→AAC 帧。"""
+        """从缓冲里尽量解析完整帧。视频：session→宽高 / config→参数集 / 数据→帧；
+        音频：config→AudioSpecificConfig / 数据→AAC 帧。
+
+        标志位按 self.spec 分派（2.4 与 5.2 的 config/key 位不同）。
+        """
+        spec = self.spec
+        pts_mask = ~(spec.flag_session | spec.flag_config | spec.flag_key)
         while True:
             if st["kind"] == "header":
                 if len(st["buf"]) < 12:
                     return
                 pts_raw = int.from_bytes(st["buf"][:8], "big")
                 size = int.from_bytes(st["buf"][8:12], "big")
+                if key == "v" and spec.flag_session and (pts_raw & spec.flag_session):
+                    # 5.2 session 包没有 payload：12B 头即 flags/width/height
+                    st["buf"] = st["buf"][12:]
+                    self._on_session_header(pts_raw, size)
+                    continue
                 limit = _MAX_AUDIO_PKT if key == "a" else _MAX_VIDEO_PKT
                 if size <= 0 or size > limit:
                     if key == "a":
@@ -455,20 +507,22 @@ class ScrcpyRecorder:
                 st["kind"] = "header"
                 st["want"] = 12
                 pts_raw = st.get("pts", 0)
+                if key == "v" and not self._meta_ready:
+                    raise ScrcpyError("尚未收到 session 元数据包即收到视频帧")
                 self._bytes += len(payload)
                 if key == "v":
                     self._frames += 1
-                    if pts_raw & _FLAG_CONFIG:
+                    if pts_raw & spec.flag_config:
                         self._on_video_config(payload)
                     else:
-                        self._on_video_frame(pts_raw & _PTS_MASK, payload,
-                                             bool(pts_raw & _FLAG_KEY))
+                        self._on_video_frame(pts_raw & pts_mask, payload,
+                                             bool(pts_raw & spec.flag_key))
                 else:
                     self._audio_frames += 1
-                    if pts_raw & _FLAG_CONFIG:
+                    if pts_raw & spec.flag_config:
                         self._on_audio_config(payload)
                     else:
-                        self._on_audio_frame(pts_raw & _PTS_MASK, payload)
+                        self._on_audio_frame(pts_raw & pts_mask, payload)
 
     # ---------- 帧去向钩子（默认写入 muxer；ScrcpyMirror 覆写为喂 ffmpeg） ----------
     def _on_video_config(self, payload):

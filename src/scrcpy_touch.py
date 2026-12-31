@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """scrcpy 触控直控会话（control-only，无视频流）。
 
-复用内嵌 scrcpy-server.jar（2.4），以 `video=false audio=false control=true`
+复用内嵌 scrcpy server（默认 5.2，可回退 2.4），以 `video=false audio=false control=true`
 启动，只开控制通道：
 - 鼠标点击/拖拽映射为 TYPE_INJECT_TOUCH_EVENT（32 字节定长消息）
 - 坐标空间 = 设备实际分辨率（调用方用 wm size 取得后传入）
@@ -17,8 +17,9 @@
 """
 
 from tool_log import log_warn
-from scrcpy_session import (REMOTE_JAR, pkill_scoped, push_server_locked,
-                            server_cmd, session_begin, session_end)
+from scrcpy_protocol import active_version, get_protocol
+from scrcpy_session import (pkill_scoped, push_server_locked, server_cmd,
+                            session_begin, session_end)
 import collections
 import random
 import socket
@@ -69,10 +70,13 @@ def touch_msg(action, x, y, width, height, buttons=BTN_PRIMARY):
 class TouchSession:
     """一条 scrcpy 控制通道：tap / swipe 注入。"""
 
-    def __init__(self, adb, serial: str, jar_path: Path, width: int, height: int):
+    def __init__(self, adb, serial: str, jar_path: Path, width: int, height: int,
+                 version=None):
         self.adb = adb
         self.serial = serial
         self.jar_path = Path(jar_path)
+        self.spec = get_protocol(version or active_version())
+        self.version = self.spec.version
         self.width = int(width)
         self.height = int(height)
         self.proc = None
@@ -115,7 +119,8 @@ class TouchSession:
             raise
 
     def _start_server(self):
-        push_server_locked(self.adb, self.serial, self.jar_path, TouchError, REMOTE_JAR)
+        push_server_locked(self.adb, self.serial, self.jar_path, TouchError,
+                           self.spec.remote_jar)
         self.port = self._free_port()
         rc, out, err = self.adb.run(
             self._serial_args(["forward", f"tcp:{self.port}",
@@ -129,7 +134,8 @@ class TouchSession:
             "control=true", "tunnel_forward=true",
             "send_dummy_byte=false",
         ]
-        cmd = server_cmd(self.adb, self.serial, self.scid, args, REMOTE_JAR)
+        cmd = server_cmd(self.adb, self.serial, self.scid, args,
+                         self.spec.remote_jar, version=self.version)
         self.proc = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL, startupinfo=self.adb._startupinfo())

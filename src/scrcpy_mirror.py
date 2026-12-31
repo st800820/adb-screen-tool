@@ -20,7 +20,7 @@
 
 用法::
 
-    m = ScrcpyMirror(adb, serial, asset_path("scrcpy-server.jar"), ffmpeg_exe,
+    m = ScrcpyMirror(adb, serial, scrcpy_asset(), ffmpeg_exe,
                      box_w=960, box_h=540)
     m.start(max_size=960, bit_rate=4_000_000, max_fps=30)
     seq, rgb = m.latest()        # 轮询；seq 变化即新帧
@@ -71,8 +71,8 @@ class ScrcpyMirror(ScrcpyRecorder):
 
     def __init__(self, adb, serial: str, jar_path, ffmpeg_path, box_w: int = 960,
                  box_h: int = 540, screen_w: int = 0, screen_h: int = 0,
-                 hwaccel: str = ""):
-        super().__init__(adb, serial, jar_path)
+                 hwaccel: str = "", version=None):
+        super().__init__(adb, serial, jar_path, version=version)
         self.ffmpeg_path = str(ffmpeg_path)
         self.hwaccel = str(hwaccel or "none")   # 实跑探测得到的解码方式，none=软解
         self.hwaccel_fallback = False

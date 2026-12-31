@@ -16,11 +16,18 @@ import threading
 from collections import defaultdict
 
 from tool_log import log_warn
+from scrcpy_protocol import get_protocol
 
+# 兼容旧导入：2.4 的设备端路径；5.2 走独立路径，双版本灰度期互不覆盖
 REMOTE_JAR = "/data/local/tmp/scrcpy-server.jar"
 SESSION_BUSY_MARK = "已有录制/真投屏/触控镜像会话"
 _PUSH_LOCKS = defaultdict(threading.Lock)
 _SIZE_RE = re.compile(r"\b(\d{4,})\s+\d{4}-\d{2}-\d{2}\s")
+
+
+def remote_jar_for(version=None) -> str:
+    """按 scrcpy 版本返回设备端 jar 路径。"""
+    return get_protocol(version).remote_jar
 
 
 def server_key(adb, serial: str) -> str:
@@ -28,7 +35,7 @@ def server_key(adb, serial: str) -> str:
 
 
 # 单设备 scrcpy server 互斥（真机实测 .72/.82 同时起第二个 server 会连接超时：
-# 设备端只允许一个 scrcpy 2.4 server 实例，旧全局 pkill 会误杀其它会话）。
+# 设备端只允许一个 scrcpy server 实例，2.4/5.2 均如此，旧全局 pkill 会误杀其它会话）。
 _ACTIVE = {}
 _ACTIVE_LOCK = threading.Lock()
 
@@ -76,10 +83,17 @@ def push_server_locked(adb, serial: str, jar_path, error_cls, remote_jar=REMOTE_
             raise error_cls(f"推送 scrcpy-server 失败：{(err or out).strip()[:200]}")
 
 
-def server_cmd(adb, serial: str, scid: int, extra_args, remote_jar=REMOTE_JAR):
-    """组成带 `exec` 的 adb shell 命令：client 断开即终止本会话 server。"""
+def server_cmd(adb, serial: str, scid: int, extra_args,
+               remote_jar=None, version=None):
+    """组成带 `exec` 的 adb shell 命令：client 断开即终止本会话 server。
+
+    version 决定首参版本校验（2.4 / 5.2）；remote_jar 缺省时按同一版本选路径，
+    避免 jar 与版本参数错配导致 server 启动即退出。
+    """
+    spec = get_protocol(version)
+    remote_jar = remote_jar or spec.remote_jar
     args = ([f"CLASSPATH={remote_jar}", "exec", "app_process", "/",
-             "com.genymobile.scrcpy.Server", "2.4", f"scid={scid:08x}"]
+             "com.genymobile.scrcpy.Server", spec.version, f"scid={scid:08x}"]
             + list(extra_args))
     prefix = ["-s", serial] if serial else []
     return [adb.adb_path] + prefix + ["shell"] + args

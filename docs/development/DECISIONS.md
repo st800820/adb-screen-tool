@@ -1218,3 +1218,12 @@ v1.18.1 / v1.18.2 / v1.18.3 / v1.19.0 均未推送（无 GitHub 凭据），`too
 4. **E6 统一危险确认**：13 处 Yes/No 弹窗收敛到 `danger_confirm`（默认否 + 确认写 `[ACTION]` 记录），设置页可查看最近 100 条；`tools/confirm_audit.py` 锁定 0 遗漏。
 5. **验证**：136/136 单测、ruff 0 错、except 审计 0 违规、28 张渲染；`.72` root 真机固件备份 17/17（dtb/frc 2/2 dd+pull+sha256+manifest+远端清理）、端到端 41/44（3 项 `com.bestv.ott` 设备差异）；exe 全项冒烟通过。
 6. **发布与 CI**：沿用既有 classic PAT 通过 stdin 管道注入一次发布（功能提交 `34308113`，133 文件：复用 98、新上传 35；Release 504953025 / 资产 digest `sha256:3b73f3e6…808f12` 与本地一致）；CI run 52909011797 success（含双审计、136 单测、28 渲染、打包与 `--ffmpeg-test`），main+tag 同 sha 只跑 1 套。推送前用 `temp/v123_ci/simrepo` 按远端路径模拟检出跑全量检查。
+
+## D-085　v1.24.0 scrcpy 2.4 → 5.2 灰度升级（2026-12-31）
+
+1. **升级策略选「双版本共存 + 协议适配 + 真机灰度」，不做直接替换**：上游 v5.2（2026-12-22）与本地 v2.4（2024-03-02）相隔三个大版本，握手与帧标志位破坏性变更；双 jar 随包共存（合计仅增约 0.6 MB）、设备端独立路径，`ADBTOOL_SCRCPY_VERSION=2.4` 一键回退，风险可控。
+2. **协议规格单一来源**：新增 `src/scrcpy_protocol.py`，把首参版本、资产名、远端路径、握手头长度、帧标志位集中描述；`server_cmd` 与 jar 推送按同一版本分派，杜绝参数/产物错配。
+3. **5.2 session 元数据的正确解读**：`Streamer.writeSessionMeta()` 只写 12B（flags + width + height），**无额外 payload**，按帧头解读为 `ptsAndFlags=(flags<<32)|width`、`size=height`；必须消费 12B 即继续，绝不能进入 payload 状态或喂给 mux/ffmpeg。旋转/分辨率变化重发时同理。初版误当作带载荷帧导致 `视频帧头异常 size=751068463`，真机定位后修正并加单测锁定。
+4. **灰度验证结论**：Android 14（两台手机）、Android 11（两台 TV）上 5.2 与 2.4 的 raw/mp4/音频/真投屏/触控/互斥均通过；Android 6 `.72` 5.2 raw/mp4 通过（设备随后离线）；`.120` 连续音频会话偶发 adb forward 超时为设备侧波动（2.4/5.2 均出现）。
+5. **合规补齐**：内嵌 scrcpy server 属 Apache-2.0，此前 `NOTICE` 只列了 adb，本版补齐 scrcpy 版权与许可声明，并把 `NOTICE` 纳入发布文件清单。
+6. **验证**：143/143 单测、ruff 0 错、except/confirm 双审计 0 违规、亮暗 28 张渲染、本地 CI 全过；exe `output/ADB_Screen_Tool_v1.24.0.exe` 59,290,758 B / SHA-256 `5123375e4d68d6d5c03ae761efe64b3ecff3f6a7741195eb83fa4e58d6263459`，默认 5.2 与 2.4 回退真机录制均通过 `strict_mp4_check`。

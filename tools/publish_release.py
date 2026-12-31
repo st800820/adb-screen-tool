@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""发布 ADB Screen Tool v1.23.0 到 GitHub（走 REST API，绕开 git 传输层被代理阻断的问题）。
+"""发布 ADB Screen Tool v1.24.0 到 GitHub（走 REST API，绕开 git 传输层被代理阻断的问题）。
 
-上一 GitHub Release 为 v1.22.0；本版为工程健康第二轮 + root 真机备份闭环：
-RecordPage/DiagnosticsPage 长 __init__ 拆分、统一危险操作确认与操作记录（E6）、
-adb.pull 显式 serial 与批量推送暂存稳定性修复。
+上一 GitHub Release 为 v1.23.0；本版将内嵌 scrcpy server 由 2.4 灰度升级到 5.2：
+双版本 jar 共存 + 协议适配（4B 握手头 / session 包 / 帧标志位）+ 真机灰度验证，
+保留 2.4 与 ADBTOOL_SCRCPY_VERSION 回退能力，补齐 NOTICE 的 scrcpy Apache-2.0 声明。
 
 流程：
   1. 从 stdin 管道读 github.com 的 PAT（只在内存中出现，不落盘、不入 argv）
@@ -27,7 +27,7 @@ import urllib.request
 
 OWNER = "st800820"
 REPO = "adb-screen-tool"
-TAG = "v1.23.0"
+TAG = "v1.24.0"
 API = f"https://api.github.com/repos/{OWNER}/{REPO}"
 UPLOAD = f"https://uploads.github.com/repos/{OWNER}/{REPO}/releases"
 
@@ -37,7 +37,7 @@ PROJECT = os.environ.get(
     "PUBLISH_PROJECT",
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 EXE = os.environ.get("PUBLISH_EXE",
-                     os.path.join(PROJECT, "output", "ADB_Screen_Tool_v1.23.0.exe"))
+                     os.path.join(PROJECT, "output", "ADB_Screen_Tool_v1.24.0.exe"))
 ASSET_NAME = "ADB_Screen_Tool.exe"
 API_TIMEOUT = 600        # 普通 API 调用
 UPLOAD_TIMEOUT = 1200    # exe 资产上传：v1.19.0 实测 58MB 经代理 238s，留 5 倍余量
@@ -74,6 +74,7 @@ def _demo_shots():
 FILES = [
     ("README.md", "README.md", "100644"),
     ("HANDOFF.md", "HANDOFF.md", "100644"),
+    ("NOTICE", "NOTICE", "100644"),
     ("build.py", "build.py", "100755"),
     ("requirements.txt", "requirements.txt", "100644"),
     ("DECISIONS.md", "docs/development/DECISIONS.md", "100644"),
@@ -91,6 +92,7 @@ FILES = [
     ("src/scrcpy_record.py", "src/scrcpy_record.py", "100644"),
     ("src/scrcpy_touch.py", "src/scrcpy_touch.py", "100644"),
     ("src/scrcpy_session.py", "src/scrcpy_session.py", "100644"),
+    ("src/scrcpy_protocol.py", "src/scrcpy_protocol.py", "100644"),
     ("src/hwdec.py", "src/hwdec.py", "100644"),
     ("src/tool_log.py", "src/tool_log.py", "100644"),
     ("src/clean_boost.py", "src/clean_boost.py", "100644"),
@@ -116,6 +118,7 @@ FILES = [
     ("tests/test_clean_boost.py", "tests/test_clean_boost.py", "100644"),
     ("tests/test_adb_service.py", "tests/test_adb_service.py", "100644"),
     ("tests/test_confirm_governance.py", "tests/test_confirm_governance.py", "100644"),
+    ("tests/test_scrcpy_protocol_v52.py", "tests/test_scrcpy_protocol_v52.py", "100644"),
     ("docs/03_UI设计说明.md", "docs/03_UI设计说明.md", "100644"),
     ("docs/quality-roadmap.md", "docs/quality-roadmap.md", "100644"),
     ("docs/scrcpy集成方案.md", "docs/scrcpy集成方案.md", "100644"),
@@ -147,11 +150,14 @@ FILES = [
      "docs/20261231_v1.22.0_验收报告.md", "100644"),
     ("docs/20261231_v1.23.0_验收报告.md",
      "docs/20261231_v1.23.0_验收报告.md", "100644"),
+    ("docs/20261231_v1.24.0_验收报告.md",
+     "docs/20261231_v1.24.0_验收报告.md", "100644"),
     ("assets/app.ico", "assets/app.ico", "100644"),
     ("assets/app-logo.png", "assets/app-logo.png", "100644"),
     ("assets/app-logo-full.png", "assets/app-logo-full.png", "100644"),
     ("assets/app-wordmark.png", "assets/app-wordmark.png", "100644"),
     ("assets/scrcpy-server.jar", "assets/scrcpy-server.jar", "100644"),
+    ("assets/scrcpy-server-v5.2", "assets/scrcpy-server-v5.2", "100644"),
     ("assets/make_icon.py", "assets/make_icon.py", "100755"),
     *_demo_shots(),
     ("tools/ci_check.py", "tools/ci_check.py", "100755"),
@@ -164,36 +170,51 @@ FILES = [
 DELETES = ()
 
 COMMIT_MESSAGE = (
-    "feat(v1.23.0): RecordPage/DiagnosticsPage 长 __init__ 拆分；统一危险操作确认与操作记录；"
-    "root 真机 dd 备份闭环；adb.pull 显式 serial 与批量推送暂存稳定性修复"
+    "feat(v1.24.0): scrcpy server 2.4 -> 5.2 灰度升级；双版本资产共存与协议适配；"
+    "真机灰度验证与回退能力；补齐 NOTICE scrcpy 许可声明"
 )
 
-RELEASE_BODY = """## v1.23.0
+RELEASE_BODY = """## v1.24.0
 
-**工程健康第二轮 + root 真机备份闭环**：拆分 `RecordPage.__init__`（429 行）与 `DiagnosticsPage.__init__`（281 行），13 处散装危险确认收敛到统一 `danger_confirm` 并新增操作记录；在 `.72` root 真机闭环固件备份 dd 全链路，并修复真机暴露的两个健壮性问题。单文件、免安装、内置 adb 与 ffmpeg，约 55.8 MB。（上一 GitHub Release 为 v1.22.0。）
+**内嵌 scrcpy server 由 v2.4 灰度升级到 v5.2**：保留 2.4 资产与一键回退能力，客户端按版本分派协议（握手头、帧标志位、session 元数据），经 Android 6 / 11 / 14 多设备真机灰度验证后切为默认。单文件、免安装、内置 adb 与 ffmpeg，约 56 MB。（上一 GitHub Release 为 v1.23.0。）
 
-### 一、root 真机闭环（`.72` / Android 6 / `su0`）
+### 一、为什么升级与协议适配
 
-- 离屏 GUI 实跑 `StoragePage` 专项 `temp/v122_root_backup_probe.py` **17/17**：root 探测（`su 0` 兼容）、eMMC 健康 6 行「寿命正常，已用约 30%」、18 个命名分区、多选 dd 备份 dtb/frc **2/2**（`dd → pull → SHA256 → .img.sha256` + `manifest_*.json`）、远端中转清理、实时控制台与进度、清除加速默认安全项 2/2。
-- 端到端 `temp/v119_tv_test.py` **41/44**（3 项为宝风电视 `com.bestv.ott` 无法被 monkey 拉起，设备差异非回归）；exe 在 `.72` 上 `--check --with-record` 与 `--scrcpy-test 6 mp4` 全过。
-- **修复 1**：`AdbClient.pull` 增加 `serial=""` 参数（与 `push` 对齐），`StoragePage.backup_selected` 显式传 serial，多设备不再依赖隐式 `self.serial`。
-- **修复 2**：`src/batch_ops.py` 批量推送非 ASCII 路径的暂存文件原落到 `TEMP`（易被客户端清理），改用统一 `_ascii_stage_path`（稳定 LOCALAPPDATA 暂存目录 + UUID 后缀），消除 `adb: error: cannot stat` 偶发。
+- 上游 scrcpy 最新 **v5.2（2026-12-22）**，本地 v2.4 发布于 2024-03-02；v5.1 起关键帧前置 config packet 提升录制 seek 稳定性，v3.0~v5.2 含 Android 14/15 与编解码修复，`minSdkVersion` 保持 21 未提高。
+- 协议破坏性变化由新增 `src/scrcpy_protocol.py` 统一描述：
+  - 首参版本严格匹配 `BuildConfig.VERSION_NAME`（`2.4` / `5.2`）；
+  - 握手视频流头 2.4=12B（codec id + width + height），5.2=4B（仅 codec id）+ 12B session 头（flags + width + height，**无载荷**）；
+  - 12B 帧头标志位 2.4 `bit63=config / bit62=key`，5.2 `bit63=session / bit62=config / bit61=key`；
+  - session 头在流中识别并吞掉（旋转/分辨率变化时重发），绝不喂给 MP4 muxer 或 ffmpeg 解码器。
+- 未变化部分：scid 16 进制、dummy byte、64B 设备名、4B 音频禁用码、32B `INJECT_TOUCH_EVENT` 控制消息、`raw_stream=true`。
+- **双版本共存与回退**：`assets/scrcpy-server.jar`（2.4，69,007 B）与 `assets/scrcpy-server-v5.2`（5.2，734,678 B，SHA-256 `24c077cb675b72adfa759e9d46a561585201a999fba172e196de85c71aae7e56`）随 exe 同时打包，设备端分别推送到 `/data/local/tmp/scrcpy-server.jar` 与 `/data/local/tmp/scrcpy-server-v5.2.jar`，互不覆盖；设置 `ADBTOOL_SCRCPY_VERSION=2.4` 即可回退旧版。
+- 合规补齐：`NOTICE` 增加 scrcpy server 的 Apache-2.0 与版权声明。
 
-### 二、工程健康第二轮（C）
+### 二、真机灰度验证（2.4 / 5.2 对照）
 
-- **长函数拆分**：`RecordPage.__init__`（429 行）拆为 `_init_state` / `_build_left` / `_build_basic_settings` / `_build_advanced_settings` / `_build_schedule_rows` / `_build_duration_options` / `_build_right` / `_build_preview_card` / `_build_history_card` / `_init_timers`；`DiagnosticsPage.__init__`（281 行）拆为 `_init_state` / `_build_header_actions` / `_build_top_bar` / `_build_tabs` + 6 个 `_build_*_tab` / `_init_timers`；逐段原样搬运，`05_record.png` 与 `09_diagnostics.png` 拆分前后 **0 像素差**。
-- **统一危险操作确认与操作记录（E6）**：新增 `src/adbtool/ui/confirm.py`（`danger_confirm`、`ActionLogDialog`）与 `src/tool_log.py` 的 `log_action` / `read_action_log`；13 处 Yes/No 弹窗收敛（默认「否」，确认后写 `[ACTION]` 记录），设置页新增「操作记录」按钮可查看最近 100 条并复制；新增 `tools/confirm_audit.py` 锁定 0 遗漏。
+逐项覆盖 raw 裸流、MP4 严格校验（`strict_mp4_check`）、MP4+音频、真投屏解码、触控控制通道、同设备会话互斥：
+
+| 设备 | Android | 5.2 | 2.4 回退 |
+|---|---|---|---|
+| `192.168.76.74` 小米 2107119DC（无线 TLS） | 14 (SDK 34) | 6/6 | 6/6 |
+| `268a3d5d` 小米 24129PN74C | 14 (SDK 37) | 6/6 | 6/6 |
+| `192.168.76.113` Z93A / RK3568B2 | 11 (SDK 30) | 6/6 | 6/6 |
+| `192.168.76.120` Z93A / RK3568B2 | 11 (SDK 30) | 5/6（音频会话偶发超时，首轮 6/6 通过） | 6/6 |
+| `192.168.76.72` BAOFENG_TV（root） | 6 (SDK 23) | raw/mp4 通过；设备随后离线 | 未复测 |
+
+- 5.2 的 MP4 视频/音频轨均通过严格 ISO 14496 校验；真投屏软解实际出帧（手机 8~12 fps、TV 盒子 2~3 fps）；触控通道与同设备互斥正常。
+- 灰度期间定位并修复一处协议理解偏差：5.2 session 元数据是 12B 头本身、无额外 payload；单测已锁定 2.4/5.2 握手与流中旋转重发逻辑。
 
 ### 三、验证
 
-- 单元测试 **136/136**（+4），ruff 0 错误，`tools/except_audit.py` 违规 0，`tools/confirm_audit.py` 0 遗漏，`tools/ci_check.py` 全过（compileall + lint + 审计 + 单测 + 亮暗 28 张渲染）。
-- exe `output/ADB_Screen_Tool_v1.23.0.exe` 冒烟：`--ffmpeg-test`、`--hwdec-test`、`--pair`（负例 rc=1）、`--render` 亮暗各 14 张、`--check 192.168.76.72:5555 --with-record --quiet`、`--scrcpy-test 192.168.76.72:5555 6 mp4` 全过。
+- 单元测试 **143/143**（+7），ruff 0 错误，`tools/except_audit.py` 违规 0，`tools/confirm_audit.py` 0 遗漏，`tools/ci_check.py` 全过（compileall + lint + 审计 + 单测 + 亮暗 28 张渲染）。
+- exe 冒烟与设备端全项自检见 `docs/20261231_v1.24.0_验收报告.md`。
 
 ### 四、已知限制
 
-- `adb pair` 正向配对需 Android 11+ 且开启「使用配对码配对设备」的设备复验。
-- 设备端 scrcpy 2.4 不支持同设备并发会话，v1.21.0 起以显式互斥替代。
-- 分区写回（高危）未在任何设备执行，本版仅验证只读 dd 备份。
+- 设备端 scrcpy（2.4 / 5.2）均不支持同设备并发会话，v1.21.0 起以显式互斥与按 scid 精确清理替代。
+- `.72` 在灰度中途离线，Android 6 上仅完成 raw/mp4 验证，镜像/音频/触控未在该机复测；`.120` 连续音频会话偶发 adb forward 超时（2.4 与 5.2 均出现过），属设备侧波动。
+- `adb pair` 正向真机配对已在 `.74`（Android 14）实测闭环；分区写回（高危）仍未在任何设备执行。
 
 > 本软件仅用于自有设备的运维与调试；使用者需自行确保操作符合所在组织的合规要求。
 """

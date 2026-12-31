@@ -113,7 +113,7 @@ class ScrcpyRecordSerialTests(unittest.TestCase):
                 rec.start(out, mode="raw")
             # 推 jar：显式 serial
             self.assertEqual(adb.push_calls[0]["serial"], "RIGHT")
-            self.assertEqual(adb.push_calls[0]["remote"], sr.REMOTE_JAR)
+            self.assertEqual(adb.push_calls[0]["remote"], rec.spec.remote_jar)
             # forward：-s RIGHT
             self.assertEqual(adb.run_calls[0],
                              ["-s", "RIGHT", "forward", f"tcp:{rec.port}",
@@ -121,7 +121,7 @@ class ScrcpyRecordSerialTests(unittest.TestCase):
             proc = FakePopen.created[0]
             self.assertEqual(proc.cmd[:4], [adb.adb_path, "-s", "RIGHT", "shell"])
             self.assertEqual(proc.cmd[4:7],
-                             ["CLASSPATH=" + sr.REMOTE_JAR, "exec", "app_process"])
+                             ["CLASSPATH=" + rec.spec.remote_jar, "exec", "app_process"])
             self.assertIn(f"scid={rec.scid:08x}", proc.cmd)
             self.assertEqual(proc.kwargs["stdin"], sr.subprocess.DEVNULL)
             self.assertEqual(proc.kwargs["stderr"], sr.subprocess.STDOUT)

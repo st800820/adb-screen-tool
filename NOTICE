@@ -18,6 +18,22 @@ Licensed under the Apache License, Version 2.0
 
 `tools/platform-tools/` 中的平台相关二进制**不纳入本仓库版本管理**，请自行下载后放置。
 
+### scrcpy server
+
+本项目的单文件 exe 内嵌了 Genymobile scrcpy 的设备端 server 组件：
+
+- `assets/scrcpy-server.jar`（scrcpy-server v2.4）
+- `assets/scrcpy-server-v5.2`（scrcpy-server v5.2）
+
+下载地址：https://github.com/Genymobile/scrcpy/releases
+
+许可协议：Apache License 2.0
+Copyright (C) Genymobile SAS and scrcpy contributors
+Licensed under the Apache License, Version 2.0
+
+本项目自研 Python 客户端实现收流、MP4 封装、真投屏解码与触控注入，
+未包含 scrcpy 桌面客户端代码（SDL/FFmpeg 客户端部分）。
+
 ## 商标
 
 Google 与 Android 是 Google LLC 的注册商标。本项目与 Google LLC 无隶属关系，

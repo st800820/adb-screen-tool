@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT / "src"))
 import scrcpy_record as sr  # noqa: E402
 import scrcpy_touch as st  # noqa: E402
 import scrcpy_session as ss  # noqa: E402
+import scrcpy_protocol as sp  # noqa: E402
 
 
 class FakeAdb:
@@ -65,9 +66,11 @@ class CoexistTests(unittest.TestCase):
         cmd = ss.server_cmd(adb, "DEV1", 0x1234ABCD,
                             ["log_level=info", "video=true"])
         self.assertEqual(cmd[:4], ["adb.exe", "-s", "DEV1", "shell"])
-        self.assertEqual(cmd[4:7], ["CLASSPATH=" + ss.REMOTE_JAR, "exec", "app_process"])
+        self.assertEqual(cmd[4:7],
+                         ["CLASSPATH=" + ss.remote_jar_for(), "exec", "app_process"])
         self.assertIn("scid=1234abcd", cmd)
         self.assertIn("video=true", cmd)
+        self.assertIn(sp.get_protocol().version, cmd)
 
     def test_scoped_pkill_never_kills_global_server(self):
         adb = FakeAdb("DEV1")

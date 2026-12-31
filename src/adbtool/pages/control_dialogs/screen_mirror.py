@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...core.adb import AdbClient, Worker, _keep
-from ...core.paths import asset_path
+from ...core.paths import scrcpy_asset
 
 
 class ScreenMirrorDialog(QDialog):
@@ -190,7 +190,7 @@ class ScreenMirrorDialog(QDialog):
         hw = info["preferred"] if use_hw else "none"
         bw, bh = box_for(dev_wh, long_side)
         m = ScrcpyMirror(self.main.adb, self.main.serial,
-                         asset_path("scrcpy-server.jar"), ff, bw, bh, hwaccel=hw)
+                         scrcpy_asset(), ff, bw, bh, hwaccel=hw)
         t0 = time.time()
         try:
             m.start(max_size=max_size, bit_rate=mbps * 1_000_000, max_fps=fps)

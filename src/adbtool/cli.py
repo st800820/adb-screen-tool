@@ -18,7 +18,7 @@ from .app import MainWindow
 from .core.adb import AdbClient
 from .core.constants import APP_NAME, APP_VERSION, REMOTE_TMP
 from .core.media import analyze_mp4_video
-from .core.paths import app_dir, app_subdir, asset_path
+from .core.paths import app_dir, app_subdir, scrcpy_asset
 from .ui.theme import _bootstrap_fonts
 
 
@@ -35,7 +35,7 @@ def _check_scrcpy(adb, serial, say, out_dir):
     local = out_dir / f"record_scrcpy_{datetime.datetime.now():%Y%m%d%H%M%S}.mp4"
     secs = 5.0
     say("    设备端 screenrecord 输出不可用，改用默认 scrcpy 引擎复验…")
-    rec = ScrcpyRecorder(adb, serial, asset_path("scrcpy-server.jar"))
+    rec = ScrcpyRecorder(adb, serial, scrcpy_asset())
     sw, sh = 1080, 1920
     try:
         m = re.search(r"(\d+)x(\d+)", adb.shell("wm size", timeout=10))
@@ -400,7 +400,7 @@ def main():
         name = "scrcpy_m2.mp4" if mode == "mp4" else "scrcpy_m1.h264"
         out = app_dir() / "temp" / name
         out.parent.mkdir(parents=True, exist_ok=True)
-        rec = ScrcpyRecorder(adb, serial, asset_path("scrcpy-server.jar"))
+        rec = ScrcpyRecorder(adb, serial, scrcpy_asset())
         try:
             # 息屏/梦镜时编码器几乎不出帧，先唤醒（v1.3 同款处理）
             try:

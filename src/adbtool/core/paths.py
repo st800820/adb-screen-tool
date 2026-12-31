@@ -39,6 +39,13 @@ def asset_path(name: str) -> Path:
     return candidates[-1]
 
 
+def scrcpy_asset(version=None) -> Path:
+    """按生效版本定位内嵌 scrcpy server jar（2.4 / 5.2 双版本共存）。"""
+    import scrcpy_protocol
+    ver = version or scrcpy_protocol.active_version()
+    return asset_path(scrcpy_protocol.get_protocol(ver).asset)
+
+
 def app_subdir(name: str) -> Path:
     """程序目录下的子目录（打包后 app_dir() 已是 exe 同级，不应再拼 output/）。
 
