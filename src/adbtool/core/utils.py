@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """通用小工具：文件名清洗、网段探测、错误解释、文件列表解析等。"""
 
+from tool_log import log_warn
 import re
 import socket
 import datetime
@@ -25,10 +26,12 @@ def local_ip_prefix() -> str:
             ip = s.getsockname()[0]
         finally:
             s.close()
-    except Exception:
+    except Exception as exc:
+        log_warn("core.utils", exc)
         try:
             ip = socket.gethostbyname(socket.gethostname())
-        except Exception:
+        except Exception as exc:
+            log_warn("core.utils", exc)
             ip = ""
     parts = [p for p in (ip or "").split(".") if p.isdigit()]
     if len(parts) >= 3 and not ip.startswith("127."):
@@ -48,7 +51,8 @@ def scan_subnet(prefix: str, port: int = 5555, timeout: float = 0.4,
         try:
             s.connect((host, port))
             return host
-        except Exception:
+        except Exception as exc:
+            log_warn("core.utils", exc)
             return None
         finally:
             s.close()
@@ -265,5 +269,6 @@ def _logcat_line_ts(text):
         if t > now + datetime.timedelta(days=1):
             t = t.replace(year=year - 1)  # 跨年：12-31 的旧日志
         return t.timestamp()
-    except Exception:
+    except Exception as exc:
+        log_warn("core.utils", exc)
         return None

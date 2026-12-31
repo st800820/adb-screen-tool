@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """root 探测、eMMC 健康与分区表。"""
 
+from tool_log import log_warn
 import re
 
 
@@ -27,8 +28,8 @@ def _is_root(adb, serial):
         out = adb.shell_on(serial, "su 0 id", timeout=15)
         if "uid=0" in out:
             return True, "su0"
-    except Exception:
-        pass
+    except Exception as exc:
+        log_warn("core.emmc", exc)
     return False, ""
 
 

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """MP4/H.264 校验、质量分析与 CFR 重采样。"""
 
+from tool_log import log_warn
 import os
 import subprocess
 
@@ -129,7 +130,8 @@ def ffmpeg_decode_check(path, timeout=300):
                            errors="replace")
         lines = [line.strip() for line in (r.stderr or "").splitlines() if line.strip()]
         return r.returncode, len(lines), lines[0][:160] if lines else ""
-    except Exception:
+    except Exception as exc:
+        log_warn("core.media", exc)
         return None
 
 
@@ -315,8 +317,8 @@ def normalize_mp4_cfr(path):
         except OSError as exc:
             try:
                 tmp.unlink(missing_ok=True)
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("core.media", exc)
             return False, f"写回失败：{exc}"
         return True, f"已规整为恒定帧率（{frames} 帧，平均 {frames / (total / delta):.1f} fps）"
 

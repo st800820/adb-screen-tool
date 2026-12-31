@@ -18,6 +18,7 @@ resources.arsc 才能拿到）。设备端也没有 aapt/unzip 可用。
 失败即降级：任何异常都返回空串，由调用方回退到 APK 文件名或包名推断。
 """
 
+from tool_log import log_warn
 import struct
 import zlib
 
@@ -218,7 +219,8 @@ def _string_pool(data, pos):
                     n = ((n & 0x7FFF) << 16) | _u16(data, p)
                     p += 2
                 out.append(data[p:p + n * 2].decode("utf-16-le", "replace"))
-        except Exception:
+        except Exception as exc:
+            log_warn("applabel", exc)
             out.append("")
     return out, size
 
@@ -325,8 +327,8 @@ class Arsc:
         try:
             if _u16(self.data, pos) == CHUNK_STRING_POOL:
                 return _string_pool(self.data, pos)[0]
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("applabel", exc)
         return []
 
     def resolve(self, res_id):
@@ -415,16 +417,19 @@ def label_from_apk(adb, remote_apk, pkg=""):
         kind, value, strings = (None, None, [])
         try:
             kind, value, strings = axml_label_ref(z.read("AndroidManifest.xml"))
-        except Exception:
+        except Exception as exc:
+            log_warn("applabel", exc)
             kind, value, strings = (None, None, [])
         if kind == "str" and strings and value < len(strings) and strings[value]:
             return _clean(strings[value])
         if kind == "ref":
             try:
                 return _clean(Arsc(z.read("resources.arsc")).resolve(value))
-            except Exception:
+            except Exception as exc:
+                log_warn("applabel", exc)
                 return ""
-    except Exception:
+    except Exception as exc:
+        log_warn("applabel", exc)
         return ""
     return ""
 

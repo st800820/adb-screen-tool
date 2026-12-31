@@ -28,6 +28,7 @@
     python src/adbtool.py --scrcpy-test <serial> [秒数] mp4 audio    # M3：带音频
 """
 
+from tool_log import log_warn
 import collections
 import selectors
 import socket
@@ -39,8 +40,10 @@ import random
 from pathlib import Path
 
 from mp4mux import H264Mp4Muxer
+from scrcpy_session import (REMOTE_JAR, pkill_scoped, push_server_locked,
+                            server_cmd, session_begin, session_end)
 
-REMOTE_JAR = "/data/local/tmp/scrcpy-server.jar"
+REMOTE_JAR = REMOTE_JAR  # 对外兼容旧导入
 # scrcpy 帧头 PTS 字段（u64）高两位是标志位：bit63=config 包，bit62=关键帧；
 # 低 56 位才是真实 PTS（微秒）。实测 Android 14 / Amlogic 均如此。
 _FLAG_CONFIG = 1 << 63
@@ -118,10 +121,7 @@ class ScrcpyRecorder:
     def push_server(self):
         if not self.jar_path.exists():
             raise ScrcpyError(f"缺少 server jar：{self.jar_path}")
-        rc, out, err = self.adb.push(str(self.jar_path), REMOTE_JAR, timeout=120,
-                                     serial=self.serial or None)
-        if rc != 0:
-            raise ScrcpyError(f"推送 scrcpy-server 失败：{(err or out).strip()[:200]}")
+        push_server_locked(self.adb, self.serial, self.jar_path, ScrcpyError, REMOTE_JAR)
 
     def _free_port(self) -> int:
         s = socket.socket()
@@ -150,6 +150,18 @@ class ScrcpyRecorder:
         self.eof = False
         self.video_frames = 0
         self.keyframes = 0
+        ok, msg = session_begin(self.adb, self.serial, self)
+        if not ok:
+            raise ScrcpyError(msg)
+        try:
+            self._start_server(out_path, mode, audio, max_size, bit_rate, max_fps)
+        except Exception as exc:
+            log_warn("scrcpy_record", exc)
+            session_end(self.adb, self.serial, self)
+            raise
+        return self._out_path
+
+    def _start_server(self, out_path, mode, audio, max_size, bit_rate, max_fps):
         self.push_server()
         self.port = self._free_port()
         rc, out, err = self.adb.run(
@@ -159,12 +171,9 @@ class ScrcpyRecorder:
         if rc != 0:
             raise ScrcpyError(f"端口转发失败：{(err or out).strip()[:200]}")
 
+        # scid 服务端按 16 进制解析（Integer.parseInt(v,16)），必须传 hex 字符串，
+        # 且 socket 名由解析后的 int 以 %08x 生成——传 hex 串两边天然一致。
         args = [
-            f"CLASSPATH={REMOTE_JAR}", "app_process", "/",
-            "com.genymobile.scrcpy.Server", "2.4",
-            # scid 服务端按 16 进制解析（Integer.parseInt(v,16)），必须传 hex 字符串，
-            # 且 socket 名由解析后的 int 以 %08x 生成——传 hex 串两边天然一致。
-            f"scid={self.scid:08x}",
             "log_level=info",
             f"audio={str(audio).lower()}",
             "audio_codec=aac",
@@ -179,7 +188,7 @@ class ScrcpyRecorder:
         if mode == "raw":
             # M1：关闭全部协议头，码流直出
             args.append("raw_stream=true")
-        cmd = [self.adb.adb_path] + self._serial_args(["shell"] + args)
+        cmd = server_cmd(self.adb, self.serial, self.scid, args, REMOTE_JAR)
         self.server_proc = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL, startupinfo=self.adb._startupinfo())
@@ -202,12 +211,13 @@ class ScrcpyRecorder:
                 self._file = open(self._out_path, "wb")
             else:
                 self._handshake_meta(audio)
-        except Exception:
+        except Exception as exc:
+            log_warn("scrcpy_record", exc)
             # 握手失败也要清理：杀 server、撤端口转发，否则设备端残留进程
             try:
                 self.stop()
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("scrcpy_record", exc)
             raise
         return self._out_path
 
@@ -221,8 +231,8 @@ class ScrcpyRecorder:
                 line = raw.decode("utf-8", "replace").rstrip()
                 if line:
                     self._server_lines.append(line)
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("scrcpy_record", exc)
 
     def _connect_ready(self, deadline_s: float, expect_dummy=True):
         """循环连接直到可读。返回 (socket, 已消费的首字节)。
@@ -303,8 +313,8 @@ class ScrcpyRecorder:
         try:
             if self.audio_sock:
                 self.audio_sock.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("scrcpy_record", exc)
         self.audio_sock = None
 
     def _recv_exact(self, sock, n: int, stall=5.0):
@@ -346,8 +356,8 @@ class ScrcpyRecorder:
             self._bytes += len(chunk)
         try:
             self._file.flush()
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("scrcpy_record", exc)
         return self._bytes
 
     def _pump_mp4(self, seconds: float):
@@ -370,8 +380,8 @@ class ScrcpyRecorder:
         for key, st in streams.items():
             try:
                 sel.register(st["sock"], selectors.EVENT_READ, key)
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("scrcpy_record", exc)
         try:
             while time.time() < end:
                 try:
@@ -389,8 +399,8 @@ class ScrcpyRecorder:
                                 self._drop_audio("音频流提前结束")
                                 try:
                                     sel.unregister(sk.fileobj)
-                                except Exception:
-                                    pass
+                                except Exception as exc:
+                                    log_warn("scrcpy_record", exc)
                                 streams.pop("a", None)
                                 continue
                             self.eof = True
@@ -407,8 +417,8 @@ class ScrcpyRecorder:
         finally:
             try:
                 sel.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("scrcpy_record", exc)
             self.sock.settimeout(0.5)
         return self._bytes
 
@@ -427,8 +437,8 @@ class ScrcpyRecorder:
                         self._drop_audio(f"音频帧头异常（size={size}），已丢弃音频")
                         try:
                             sel.unregister(streams["a"]["sock"])
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            log_warn("scrcpy_record", exc)
                         streams.pop("a", None)
                     else:
                         raise ScrcpyError(f"视频帧头异常（size={size}）")
@@ -480,8 +490,8 @@ class ScrcpyRecorder:
                    lambda: self._file and self._file.close()):
             try:
                 fn()
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("scrcpy_record", exc)
         self.sock = None
         self.audio_sock = None
         self._file = None
@@ -496,49 +506,48 @@ class ScrcpyRecorder:
                     # （录 5 秒只得 0.3 秒视频）。按墙钟时长补齐尾帧，保证成片时长=录制时长
                     if getattr(self, "_t0", None) and getattr(self._mux, "_pts", None):
                         self._mux.pad_to(int((time.time() - self._t0) * 1_000_000))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log_warn("scrcpy_record", exc)
                 try:
                     # 弱设备空洞填充+恒定帧率（失败不阻断封装，保留原始帧）
                     if getattr(self, "smooth", True):
                         try:
                             self._mux.smooth_video()
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            log_warn("scrcpy_record", exc)
                     self.video_frames = len(getattr(self._mux, "_pts", []) or [])
                     self.keyframes = len(getattr(self._mux, "_sync", []) or [])
                     self._mux.finalize(self._out_path)
                 except Exception as exc:
+                    log_warn("scrcpy_record", exc)
                     mux_err = exc
             try:
                 self._mux.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("scrcpy_record", exc)
             self._mux = None
-        try:
-            serial = self.serial or getattr(self.adb, "serial", "")
-            if serial:
-                self.adb.shell_on(serial, "pkill -f com.genymobile.scrcpy.Server", timeout=10)
-            else:
-                self.adb.shell("pkill -f com.genymobile.scrcpy.Server", timeout=10)
-        except Exception:
-            pass
+        # 先断 adb shell（server 用 exec 启动，client 断开即 SIGHUP），再按 scid 精确兜底；
+        # 绝不全局 pkill，避免误杀同设备正在进行的真投屏/触控镜像/另一路录制。
         proc = self.server_proc
         if proc is not None:
             try:
                 proc.terminate()
                 proc.wait(timeout=3)
-            except Exception:
+            except Exception as exc:
+                log_warn("scrcpy_record", exc)
                 try:
                     proc.kill()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log_warn("scrcpy_record", exc)
             try:
                 if getattr(proc, "stdout", None):
                     proc.stdout.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("scrcpy_record", exc)
         self.server_proc = None
+        serial = self.serial or getattr(self.adb, "serial", "")
+        pkill_scoped(self.adb, serial, self.scid)
+        session_end(self.adb, serial, self)
         th = self._server_thread
         self._server_thread = None
         if th is not None and th.is_alive():
@@ -546,8 +555,8 @@ class ScrcpyRecorder:
         try:
             self.adb.run(self._serial_args(["forward", "--remove", f"tcp:{self.port}"]),
                          timeout=10)
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("scrcpy_record", exc)
         if mux_err is not None:
             raise mux_err
 

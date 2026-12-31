@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """首页仪表盘。"""
 
+from tool_log import log_warn
 import re
 import time
 
@@ -161,7 +162,8 @@ class HomePage(BasePage):
                 sampler.sample(adb)
                 time.sleep(0.25)
                 cpu = sampler.sample(adb)
-            except Exception:
+            except Exception as exc:
+                log_warn("pages.home", exc)
                 cpu = None
             return props, mem, mem_pct, disk, batt_t, cpu
 

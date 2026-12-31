@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 """设备探测：类型判定（电视/盒子/手机/平板）、属性与特征采集。"""
 
+from tool_log import log_warn
+
+
 
 # ---------------------------------------------------------------- 设备探测
 
@@ -122,7 +125,8 @@ class DeviceProbe:
             for su_cmd in ("su -c id", "su 0 id"):
                 try:
                     su_out = adb.shell(su_cmd, timeout=8) or ""
-                except Exception:
+                except Exception as exc:
+                    log_warn("core.probe", exc)
                     su_out = ""
                 if "uid=0" in su_out:
                     evidence.append(f"su 可提权（{su_cmd} → uid=0）")

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """主窗口 MainWindow（导航、顶栏、设备切换、主题）。"""
 
+from tool_log import log_warn
 import sys
 import json
 import re
@@ -539,8 +540,8 @@ class MainWindow(QMainWindow):
             self.ip_input.set_value(host)
             try:
                 self.ip_input.port.setValue(int(port))
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("adbtool.app", exc)
         self.connected = True
         self.serial = serial
         self.adb.serial = serial
@@ -704,8 +705,8 @@ class MainWindow(QMainWindow):
             self.ip_input.set_value(host)
             try:
                 self.ip_input.port.setValue(int(port or 5555))
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("adbtool.app", exc)
             self.connect_device()
             return
         self.connected = True
@@ -747,14 +748,16 @@ class MainWindow(QMainWindow):
                 try:
                     mac = self.adb.shell(
                         f"cat /sys/class/net/{iface}/address", timeout=6).strip()
-                except Exception:
+                except Exception as exc:
+                    log_warn("adbtool.app", exc)
                     mac = ""
                 if re.fullmatch(r"([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", mac or ""):
                     if mac.upper() != "00:00:00:00:00:00":
                         return mac.upper()
             try:
                 out = self.adb.shell("ip addr", timeout=8)
-            except Exception:
+            except Exception as exc:
+                log_warn("adbtool.app", exc)
                 out = ""
             m = re.search(r"link/ether ([0-9a-fA-F:]{17})", out or "")
             return m.group(1).upper() if m else ""
@@ -827,7 +830,8 @@ class MainWindow(QMainWindow):
                     out = self.adb.shell(
                         f"monkey -p {item['pkg']} -c android.intent.category.LAUNCHER 1",
                         timeout=20)
-                except Exception:
+                except Exception as exc:
+                    log_warn("adbtool.app", exc)
                     continue
                 if "injected" in (out or "").lower():
                     launched.append(item.get("name") or item["pkg"])
@@ -850,8 +854,8 @@ class MainWindow(QMainWindow):
             val = self.page("设备信息").fields["设备型号 / 名称"].text()
             if val and val not in ("—", "读取中…"):
                 name = val
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("adbtool.app", exc)
         self._remember_device(self.serial, name)
 
     # ---------- 历史 ----------
@@ -860,8 +864,8 @@ class MainWindow(QMainWindow):
         self._history = self._history[:50]
         try:
             self.page("屏幕截取").refresh_history()
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("adbtool.app", exc)
 
     def closeEvent(self, event):
         for name in ("诊断采集", "屏幕录制", "远程控制"):
@@ -871,15 +875,15 @@ class MainWindow(QMainWindow):
                     page.stop_if_running()
                 else:
                     page.stop_any()
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("adbtool.app", exc)
         try:
             self.page("屏幕录制").stop_any()
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("adbtool.app", exc)
         try:
             self.page("诊断采集").stop_if_running()
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("adbtool.app", exc)
         self.cfg.save()
         super().closeEvent(event)

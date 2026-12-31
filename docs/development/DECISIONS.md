@@ -1188,3 +1188,13 @@ v1.18.1 / v1.18.2 / v1.18.3 / v1.19.0 均未推送（无 GitHub 凭据），`too
 5. **#13 UI 冒烟入 CI**：`tests/test_ui_smoke.py` 用 offscreen + stub adb + 临时 `config.json`（patch `Config._pick_path`）跑 5 项检查，随 `unittest discover` 自动进 CI；真机 44 项端到端保留手动/夜间。
 6. **验收**：单测 104/104、ruff 0 错、`tools/ci_check.py` `[OK]`、真机端到端 44/44、真机专项探针 7/7、28 张渲染；exe `output/ADB_Screen_Tool_v1.20.0.exe` 58,450,140 B / SHA-256 `0cb903fd5935008efe46288032f3afda4a632a626c431f5bdbc007aef8335966`，`--ffmpeg-test` / `--render` / `--check --with-record` / `--scrcpy-test` 全过；`--selftest-net` 因本机代理对 GitHub API 返回 504（源码 CLI 与 curl 同失败）环境性未过。详见 `docs/20261225_v1.20.0_体验与工程化验收报告.md`。
 7. **发布与 CI**：沿用既有 classic PAT 一次发布（提交 `d03565e3`，99 文件：复用 62、新上传 37；Release 504645682 / 资产 974681780，digest `sha256:0cb903fd…8335966` 与本地一致）；CI run 52862044115 success（含 `ruff==0.14.10` 在 Python 3.12 实跑、104 单测、28 渲染、打包与 `--ffmpeg-test`），main+tag 同 sha 只跑 1 套。Windows runner 排队约 22 分钟（GitHub Status 无故障），非代码问题；推送前用 `temp/v120_ci/simrepo` 按远端路径模拟检出跑全量检查。
+
+## D-082　v1.21.0 历史债务、会话互斥与硬解探测（2026-12-31）
+
+1. **`ControlPage.__init__` + except 治理**：457 行构造函数按职责拆为构建方法；新增 `src/tool_log.py` 与 `tools/except_audit.py`，禁止裸 except 与静默吞错，审计进 CI 与单测（231 处宽泛/裸 except 违规 0）。
+2. **同设备 scrcpy 并发 = 不可行（真机证据）**：`.72`/`.82` 同时起第二个 scrcpy 2.4 server 均握手超时（端口与 scid 不同仍失败），故采用进程级会话互斥 `session_begin/end` + `exec` 启动断连即死 + `pkill -f '[s]cid=<hex>'` 精确清理（`[s]cid` 括号正则防止 pkill 匹配自身 sh -c 自杀）。录制页对 `SESSION_BUSY_MARK` 直接提示，避免误导性回退 screenrecord。
+3. **硬解探测必须实跑**：`-hwaccels` 只列编译支持（本机有 qsv 但 MFX 创建失败）；内置 2 帧 H.264 样本解码并校验 rgb24 字节数，缓存 + 软解兜底 + 初始化失败回退。
+4. **真投屏输入侧禁止 `-fflags nobuffer`**：按 NAL 分包实时喂 pipe:0 时 nobuffer 使 h264 `extract_extradata` 吞掉首个 IDR → `0 frames successfully decoded`（本地按相同分包复现）；仅保留 `-flags low_delay -probesize 32 -analyzeduration 0` 即可低延迟稳定出帧。
+5. **`adb pair` 流程闭环**：地址/6 位码校验 + CLI 入口；正向配对需设备开启无线调试，本轮仅完成输入校验与真实 adb 错误响应验证，不伪造通过。
+6. **验证**：单测 123/123、ruff 0 错、except 审计 0 违规、28 张渲染、真机专项 12/12、exe `--ffmpeg-test / --hwdec-test / --pair / --render / --check --with-record / --scrcpy-test 6 mp4` 全过；产物 `output/ADB_Screen_Tool_v1.21.0.exe` 58,471,200 B / SHA-256 `2795977688F4906D6C16A5BD145954B95E6C34BB22F3723121385E115EDFB658`。
+

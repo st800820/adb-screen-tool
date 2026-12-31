@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """真投屏窗：scrcpy H.264 视频流 → 内置 ffmpeg 软解 → 实时画面（v1.20.0 从 control.py 拆出）。"""
+from tool_log import log_warn
 import time
 from pathlib import Path
 
@@ -75,6 +76,12 @@ class ScreenMirrorDialog(QDialog):
         self.chk_touch.setToolTip("画面上点击=点按、拖拽=滑动（scrcpy 触控通道；不可用时回退 adb input）")
         self.chk_touch.toggled.connect(self._toggle_touch)
         head.addWidget(self.chk_touch)
+        self.chk_hwdec = QCheckBox("硬解加速")
+        self.chk_hwdec.setChecked(bool(self.main.cfg["mirror_hwaccel"]))
+        self.chk_hwdec.setToolTip("实跑探测 D3D11VA / DXVA2 / CUDA 等硬件解码，不可用时自动回退软解")
+        self.chk_hwdec.toggled.connect(
+            lambda v: self.main.cfg.__setitem__("mirror_hwaccel", bool(v)))
+        head.addWidget(self.chk_hwdec)
         self.btn_reconnect = QPushButton("重新连接")
         self.btn_reconnect.setObjectName("SoftButton")
         self.btn_reconnect.clicked.connect(self.reconnect)
@@ -115,8 +122,8 @@ class ScreenMirrorDialog(QDialog):
             wh = tuple(int(x) for x in seg.split(":")[1].strip().split("x"))
             if len(wh) == 2:
                 return wh
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("control_dialogs.screen_mirror", exc)
         return (1920, 1080)
 
     def _set_connecting(self, on):
@@ -139,11 +146,12 @@ class ScreenMirrorDialog(QDialog):
         self._set_connecting(True)
         idx = max(0, self.cmb_quality.currentIndex())
         name, max_size, long_side, mbps, fps = self._presets[idx]
+        use_hw = self.chk_hwdec.isChecked()
         self.status.setText(f"正在连接视频流（{name}：长边 {max_size} / {fps} fps）…")
         self.view.setText("正在连接视频流…")
 
         def job():
-            return self._connect_mirror(long_side, max_size, mbps, fps)
+            return self._connect_mirror(long_side, max_size, mbps, fps, use_hw)
 
         def done(res):
             if gen != self._conn_gen or self._closing:
@@ -152,8 +160,8 @@ class ScreenMirrorDialog(QDialog):
                 if m is not None:
                     try:
                         m.stop()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        log_warn("control_dialogs.screen_mirror", exc)
                 return
             self._on_connected(res, name)
 
@@ -170,27 +178,32 @@ class ScreenMirrorDialog(QDialog):
         QThreadPool.globalInstance().start(w)
         _keep(self, w)
 
-    def _connect_mirror(self, long_side, max_size, mbps, fps):
+    def _connect_mirror(self, long_side, max_size, mbps, fps, use_hw=False):
         """真握手（后台线程执行，绝不碰 Qt 控件）。"""
         dev_wh = self._screen_wh()
         from scrcpy_mirror import ScrcpyMirror, box_for
+        from hwdec import probe_hwaccels
         ff = AdbClient.ffmpeg_path()
         if not ff or not Path(ff).exists():
             return {"error": "no_ffmpeg"}
+        info = probe_hwaccels(ff) if use_hw else {"usable": ["none"], "preferred": "none"}
+        hw = info["preferred"] if use_hw else "none"
         bw, bh = box_for(dev_wh, long_side)
         m = ScrcpyMirror(self.main.adb, self.main.serial,
-                         asset_path("scrcpy-server.jar"), ff, bw, bh)
+                         asset_path("scrcpy-server.jar"), ff, bw, bh, hwaccel=hw)
         t0 = time.time()
         try:
             m.start(max_size=max_size, bit_rate=mbps * 1_000_000, max_fps=fps)
-        except Exception:
+        except Exception as exc:
+            log_warn("control_dialogs.screen_mirror", exc)
             try:
                 m.stop()
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("control_dialogs.screen_mirror", exc)
             raise
         return {"mirror": m, "bw": bw, "bh": bh, "dev_wh": dev_wh,
-                "elapsed": time.time() - t0}
+                "elapsed": time.time() - t0,
+                "hw_usable": info.get("usable", ["none"]), "hw_used": hw}
 
     def _on_connected(self, res, name):
         if res.get("error") == "no_ffmpeg":
@@ -215,9 +228,15 @@ class ScreenMirrorDialog(QDialog):
         self.session_ok = bool(getattr(m, "control_ready", False))
         self._touch_on = self.chk_touch.isChecked()
         self._set_connecting(False)
+        usable = res.get("hw_usable") or ["none"]
+        self.chk_hwdec.setEnabled(len(usable) > 1)
+        hw_used = getattr(m, "hwaccel", "none")
+        dec = "软解" if hw_used == "none" else f"硬解 {hw_used}"
+        if getattr(m, "hwaccel_fallback", False):
+            dec += "（初始化失败已回退软解）"
         note = "" if self.session_ok else "；控制通道未就绪，鼠标走 adb input 注入"
         self.status.setText(
-            f"已连接：编码 {m.width}×{m.height} → 显示 {bw}×{bh}（{name}），"
+            f"已连接：编码 {m.width}×{m.height} → 显示 {bw}×{bh}（{name}，{dec}），"
             f"握手 {res['elapsed']:.1f}s；静止画面编码器不重复出帧{note}。")
 
     def _stop_all(self):
@@ -229,8 +248,8 @@ class ScreenMirrorDialog(QDialog):
         if self.mirror is not None:
             try:
                 self.mirror.stop()
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("control_dialogs.screen_mirror", exc)
         self.mirror = None
         self.session_ok = False
 
@@ -244,8 +263,8 @@ class ScreenMirrorDialog(QDialog):
         if self.mirror is not None and self.session_ok:
             try:
                 self.mirror.drain_control()
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("control_dialogs.screen_mirror", exc)
 
     # ---------- 画面 ----------
     def _tick(self):
@@ -343,8 +362,8 @@ class ScreenMirrorDialog(QDialog):
             ctl = self.main.page("远程控制")
             if ctl is not None and hasattr(ctl, "record_pointer"):
                 ctl.record_pointer(op, *args)
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("control_dialogs.screen_mirror", exc)
 
     def closeEvent(self, e):
         self._closing = True

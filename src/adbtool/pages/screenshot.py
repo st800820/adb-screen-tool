@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """截屏页。"""
 
+from tool_log import log_warn
 import os
 import time
 import subprocess
@@ -251,13 +252,14 @@ class ScreenshotPage(BasePage):
             # 避免无谓地再截一次（旧设备一次截屏就要 4~5 秒）。
             try:
                 st = self.adb.screen_state()
-            except Exception:
+            except Exception as exc:
+                log_warn("pages.screenshot", exc)
                 st = {}
             if (not st.get("known")) or (not st.get("awake")) or st.get("locked"):
                 try:
                     self.adb.wake_screen()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log_warn("pages.screenshot", exc)
                 time.sleep(0.6)
                 data = self._exec_out_screencap()
         if data[:4] == b"\x89PNG":
@@ -297,7 +299,8 @@ class ScreenshotPage(BasePage):
             )
             data, _ = p.communicate(timeout=40)
             return data
-        except Exception:
+        except Exception as exc:
+            log_warn("pages.screenshot", exc)
             return b""
 
     def capture(self, silent=False):
@@ -338,8 +341,8 @@ class ScreenshotPage(BasePage):
         if self.chk_open.isChecked():
             try:
                 os.startfile(str(p.parent))
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("pages.screenshot", exc)
 
     def batch_capture(self):
         if not self.require_device():

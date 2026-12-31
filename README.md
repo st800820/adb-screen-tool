@@ -13,7 +13,7 @@
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)]()
 [![Built with PySide6](https://img.shields.io/badge/UI-PySide6%20(Qt6)-41CD52.svg)]()
 [![ADB](https://img.shields.io/badge/adb-platform--tools%20bundled-3DDC84.svg)]()
-[![Version](https://img.shields.io/badge/version-v1.20.0-2563EB.svg)](releases)
+[![Version](https://img.shields.io/badge/version-v1.21.0-2563EB.svg)](releases)
 
 ---
 
@@ -53,7 +53,7 @@
 > **v1.18.3 本地构建**：工程拆分（`src/adbtool.py` 单文件 → `src/adbtool/` 包：`core/`、`ui/`、`pages/`、`app.py`、`cli.py`，入口与行为不变）+ GitHub Actions CI（`.github/workflows/ci.yml`：单测 + 离屏渲染 + 打包）。
 > **v1.19.0 本地构建**（`output/ADB_Screen_Tool_v1.19.0.exe`，含 v1.18.1 ~ v1.18.3 全部改动）：**真投屏**（scrcpy H.264 视频流 → 内置 ffmpeg 软解 → 实时画面，鼠标直控，画质三档）、**自动化脚本**（按键/文本/等待/点击/滑动/启动应用/截屏/条件等待 8 种步骤，录制回放、条件等待、JSON 导入导出、旧按键宏自动迁移）、**批量运维**（多设备并行截屏 / 安装 APK / 推送文件 / 采集日志）；修正 scrcpy 触控消息字节布局与视频空间坐标换算。真机端到端 44/44、单测 59/59。
 > **v1.19.1 已发布**（`output/ADB_Screen_Tool_v1.19.1.exe`）：代码审查热修 6 项——自动化脚本命令注入（`text` 单引号安全引用 + 控制字符拒绝、`condition(package_running)` 包名校验、`run_script` 入口再校验）、`text_visible` 旧 XML 假阳性、配置原子写 + 损坏自动备份、非 ASCII 安装路径统一暂存（含批量与远端名清洗）、scrcpy 会话统一显式 serial、server stdout 后台 drain；CI 按 commit sha 去重、`requirements.txt` 锁定版本；发版脚本上传超时 1200 s + 重试 + 幂等/`--resume-upload`。录屏真机复验通过（Z93A 盒子 8 s 音频 179 帧 / 21.1 fps / max_gap 0.05 s），单测 91/91、真机端到端 44/44。
-> **v1.20.0 本地构建**（`output/ADB_Screen_Tool_v1.20.0.exe`）：**真投屏握手异步化**（UI 不再阻塞 1.7~2.3 s，拖拽滑动后台执行，切画质/关窗无残留）、**`drain_control` 锁与异常恢复**、**`_feed` 有界队列解耦**（读流不被 ffmpeg 管道写阻塞）、**`ControlPage` 拆分**（3,034 → 1,140 行 + 对话框/Mixin 模块）、**CI 加 ruff 静态检查与离屏 UI 冒烟**；单测 104/104、真机端到端 44/44、v1.20 真机专项 7/7。
+> **v1.21.0 本地构建**（`output/ADB_Screen_Tool_v1.21.0.exe`）：**历史债务清理**（`ControlPage.__init__` 拆分、231 处宽泛/裸 except 全量治理并进 CI 审计）、**同设备 scrcpy 会话互斥与精确清理**（避免误杀/残留）、**硬解实跑探测 + 真投屏硬解加速与回退**、**`adb pair` 校验与 CLI 入口**、**真投屏 0 帧解码与 GBK 自检崩溃修复**；单测 123/123、真机专项 12/12。
 
 > exe 为 Windows 64 位可执行文件，**免安装**：直接丢到任意目录（或 U 盘）双击运行即可。
 > 首次运行会把内置 adb 复制到 `%LOCALAPPDATA%\ADBScreenTool\platform-tools\`，之后不再重复复制。
@@ -297,7 +297,8 @@ adb-screen-tool/
 - [x] v1.18.3 P2 工程化：**单文件 15,662 行拆为 `src/adbtool/` 包**（AST + symtable 自动拆分，行为等价 28 张渲染逐像素对比）、**GitHub Actions CI**（compileall + unittest + 28 张渲染 + 打包 exe）、本地 `tools/ci_check.py`
 - [x] v1.19.0 真投屏 / 脚本 / 批量运维：**真投屏**（scrcpy H.264 视频流 → 内置 ffmpeg 软解 → 实时画面，三档画质，鼠标直控；修正 scrcpy 触控消息字节布局与视频空间坐标换算）、**自动化脚本**（8 种步骤、录制回放、条件等待、JSON 导入导出、旧按键宏迁移）、**批量运维**（多设备并行截屏 / 安装 APK / 推送文件 / 采集日志）；真机端到端 44/44、单测 59/59
 - [x] v1.20.0 体验与工程化：**真投屏握手异步化**（Worker 握手 + 代次防关窗竞态 + 鼠标注入后台串行）、**`drain_control` 锁与阻塞恢复**、**`_feed` 有界队列解耦**（丢旧视频帧保配置帧）、**`ControlPage` 拆分**（3,034 → 1,140 行 + `control_dialogs/` / `control_mixins/`）、**CI 加 ruff 静态检查 + 离屏 UI 冒烟**；单测 104/104、真机端到端 44/44、专项探针 7/7（详见 `docs/20261225_v1.20.0_体验与工程化验收报告.md`）
-- [x] GitHub Actions CI 自动构建（`9906fbe5` 起 main/tag 推送自动跑单测 + 28 张渲染 + 打包 exe + `--ffmpeg-test`；v1.19.1 起按 commit sha 去重 + 依赖锁版本；v1.20.0 起加 ruff 与离屏 UI 冒烟）；Release 仍由本地 `tools/publish_release.py` 发布（v1.19.1 已发布）
+- [x] v1.21.0 债务与稳定性：**`ControlPage.__init__` 拆分 + except 治理审计进 CI**、**同设备 scrcpy 会话互斥（`exec` + `[s]cid` 精确清理，README 明示设备端不支持并发）**、**硬解实跑探测与真投屏硬解/回退**、**`adb pair` 校验与 CLI**、**真投屏 0 帧解码与 GBK 自检崩溃修复**；单测 123/123、真机专项 12/12（详见 `docs/20261231_v1.21.0_验收报告.md`）
+- [x] GitHub Actions CI 自动构建（`9906fbe5` 起 main/tag 推送自动跑单测 + 28 张渲染 + 打包 exe + `--ffmpeg-test`；v1.19.1 起按 commit sha 去重 + 依赖锁版本；v1.20.0 起加 ruff 与离屏 UI 冒烟；v1.21.0 起加 except 审计）；Release 仍由本地 `tools/publish_release.py` 发布（v1.20.0 已发布）
 - [x] v1.19.1 代码审查修复：**脚本命令注入**（`text` 单引号安全引用 + 控制字符拒绝、`package_running` 包名校验、`run_script` 入口再校验）、**`text_visible` 旧 XML 假阳性**（dump 前删旧文件 + 校验输出）、**配置原子写**（tmp+fsync+`.bak`+`os.replace`，损坏备份 `config.corrupt.json`）、**非 ASCII 安装暂存**（含批量与远端名清洗）、**scrcpy 会话 serial 归属**、**server stdout drain**；CI 按 sha 去重 + 依赖锁版本；发版脚本超时/重试/幂等/`--resume-upload`；录屏真机复验通过，单测 91/91、真机端到端 44/44（详见 `docs/20261225_v1.19.1_录屏验证与审查修复验收报告.md`）
 
 ## 许可

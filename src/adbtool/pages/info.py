@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """设备信息页。"""
 
+from tool_log import log_warn
 import json
 import datetime
 
@@ -182,6 +183,7 @@ class InfoPage(BasePage):
                 kind, why = probe.detect_type()
                 data["设备类型"] = f"{kind}　（{why}）"
             except Exception as exc:
+                log_warn("pages.info", exc)
                 data["设备类型"] = f"检测失败：{exc}"
             try:
                 verdict, evidence = probe.detect_root()
@@ -189,6 +191,7 @@ class InfoPage(BasePage):
                 data["Root 状态"] = verdict
                 self._root_tip = evidence
             except Exception as exc:
+                log_warn("pages.info", exc)
                 data["Root 状态"] = "未知"
                 self._root_tip = f"检测失败：{exc}"
             return data, props
@@ -267,7 +270,8 @@ class InfoPage(BasePage):
         cpuinfo = ""
         try:
             cpuinfo = adb.shell("cat /proc/cpuinfo", timeout=15)
-        except Exception:
+        except Exception as exc:
+            log_warn("pages.info", exc)
             cpuinfo = ""
         hw_line = ""
         cores = ""
@@ -300,8 +304,8 @@ class InfoPage(BasePage):
                 "cat /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq").strip()
             if khz.isdigit() and int(khz) > 0:
                 freq = f"{int(khz) / 1000000:.2f}GHz"
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("pages.info", exc)
         parts = [name, (cores + " 核") if cores else "", arch, freq]
         return "　".join(x for x in parts if x) or "—"
 
@@ -327,7 +331,8 @@ class InfoPage(BasePage):
         """把 /proc/uptime 的秒数换成「已开机 3 天 04:44:09」这类人话。"""
         try:
             sec = float((text or "").split()[0])
-        except Exception:
+        except Exception as exc:
+            log_warn("pages.info", exc)
             return (text or "").strip()[:80] or "—"
         d, rem = divmod(int(sec), 86400)
         h, rem = divmod(rem, 3600)
@@ -502,4 +507,5 @@ class InfoPage(BasePage):
                 json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
             self.main.banner.show_msg(f"JSON 已导出：{path}", "ok", 5000)
         except Exception as exc:
+            log_warn("pages.info", exc)
             self.main.banner.show_msg(f"JSON 导出失败：{exc}", "err", 6000)

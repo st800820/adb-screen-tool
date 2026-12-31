@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """存储健康 / 固件备份页。"""
 
+from tool_log import log_warn
 import datetime
 
 from pathlib import Path
@@ -291,8 +292,8 @@ class StoragePage(BasePage):
             rc, o, e = adb.pull(remote, str(local), timeout=1800)
             try:
                 adb.shell_on(serial, f"rm -f {remote}", timeout=20)
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("pages.storage", exc)
             if rc != 0 or not local.exists() or local.stat().st_size == 0:
                 raise RuntimeError(f"拉取失败：{(e or o).strip()[:160]}")
             digest = self._sha256(local)
@@ -373,8 +374,8 @@ class StoragePage(BasePage):
                            timeout=dd_timeout)
             try:
                 adb.shell_on(serial, f"rm -f {remote}", timeout=20)
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("pages.storage", exc)
             if "error" in out.lower() and "bytes" not in out.lower():
                 raise RuntimeError(f"写回失败：{out.strip()[:160]}")
             return out.strip()[-160:]

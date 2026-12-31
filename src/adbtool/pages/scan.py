@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """局域网扫描页。"""
 
+from tool_log import log_warn
 import socket
 
 from PySide6.QtCore import Qt
@@ -140,7 +141,8 @@ class ScanPage(BasePage):
                 try:
                     s.connect((host, port))
                     return host
-                except Exception:
+                except Exception as exc:
+                    log_warn("pages.scan", exc)
                     return None
                 finally:
                     s.close()
@@ -197,7 +199,8 @@ class ScanPage(BasePage):
                 ver = props.get("ro.build.version.release", "") or "—"
                 try:
                     kind, _why = probe.detect_type()
-                except Exception:
+                except Exception as exc:
+                    log_warn("pages.scan", exc)
                     kind = "—"
                 rows.append((host, model, kind, ver, "可连接", target))
             return rows
@@ -260,7 +263,8 @@ class ScanPage(BasePage):
         """按设备在线状态刷新每行按钮底色。"""
         try:
             devs = dict(self.adb.devices())
-        except Exception:
+        except Exception as exc:
+            log_warn("pages.scan", exc)
             devs = {}
         for r, (btn, target) in self._row_buttons.items():
             state = devs.get(target, "")
@@ -272,8 +276,8 @@ class ScanPage(BasePage):
         try:
             self.main.ip_input.set_value(".".join(ip))
             self.main.ip_input.port.setValue(self.port_spin.value())
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("pages.scan", exc)
         self.main.banner.show_msg(f"正在连接 {target} …", "busy", 0)
         self.main.set_busy(True, "连接中…")
 

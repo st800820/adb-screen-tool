@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """用户配置（config.json）读写与迁移。"""
 
+from tool_log import log_warn
 import os
 import json
 import shutil
@@ -48,6 +49,7 @@ class Config:
         "rec_smooth": True,        # scrcpy 停止时空洞填充+恒定帧率重采样
         "rec_remux": True,         # 录制完成后 ffmpeg faststart 重封装（流复制，秒级）
         "rc_touch_swipe": False,   # 遥控器上下键是否联动触屏滑动
+        "mirror_hwaccel": True,    # 真投屏是否启用实跑探测通过的硬件解码
         # 版本检查
         "auto_check_update": True,
         "skip_version": "",
@@ -76,7 +78,8 @@ class Config:
             with open(cand, "a", encoding="utf-8"):
                 pass
             return cand
-        except Exception:
+        except Exception as exc:
+            log_warn("core.config", exc)
             fallback = Path(os.environ.get("APPDATA", Path.home())) / "ADBScreenTool"
             fallback.mkdir(parents=True, exist_ok=True)
             return fallback / "config.json"
@@ -96,7 +99,8 @@ class Config:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
             if not isinstance(raw, dict):
                 raise ValueError("配置根节点不是 JSON 对象")
-        except Exception:
+        except Exception as exc:
+            log_warn("core.config", exc)
             raw = None
             try:
                 shutil.copy2(self.path, self._corrupt_path())
@@ -108,7 +112,8 @@ class Config:
                     cand = json.loads(bak.read_text(encoding="utf-8"))
                     if isinstance(cand, dict):
                         raw = cand
-                except Exception:
+                except Exception as exc:
+                    log_warn("core.config", exc)
                     raw = None
         if raw is None:
             return
@@ -158,7 +163,8 @@ class Config:
                     pass
             os.replace(tmp, self.path)
             return True
-        except Exception:
+        except Exception as exc:
+            log_warn("core.config", exc)
             try:
                 tmp.unlink()
             except OSError:

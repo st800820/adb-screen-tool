@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """诊断采集页：实时日志、终端、快照、报告。"""
 
+from tool_log import log_warn
 import os
 import json
 import re
@@ -340,15 +341,15 @@ class DiagnosticsPage(BasePage):
             if model and model.text() not in ("", "—"):
                 self._model_cache = model.text()
                 return self._model_cache
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("pages.diagnostics", exc)
         try:
             out = self.adb.shell("getprop ro.product.model", timeout=6).strip()
             if out:
                 self._model_cache = out
                 return out
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("pages.diagnostics", exc)
         return self.main.serial or "device"
 
     def _level_key(self):
@@ -388,14 +389,16 @@ class DiagnosticsPage(BasePage):
             base = app_subdir("diagnostics")
             dirs = [d for d in base.iterdir() if d.is_dir()]
             dirs.sort(key=lambda d: d.stat().st_mtime, reverse=True)
-        except Exception:
+        except Exception as exc:
+            log_warn("pages.diagnostics", exc)
             return
         for d in dirs[:20]:
             try:
                 files = [f for f in d.iterdir() if f.is_file()]
                 n = len(files)
                 size = sum(f.stat().st_size for f in files)
-            except Exception:
+            except Exception as exc:
+                log_warn("pages.diagnostics", exc)
                 n, size = 0, 0
             it = QListWidgetItem(f"{d.name}　·　{n} 个文件 · {human_size(size)}")
             it.setData(Qt.UserRole, str(d))
@@ -484,8 +487,8 @@ class DiagnosticsPage(BasePage):
                 out = self.adb.shell("date +%s", timeout=6).strip()
                 if out.isdigit():
                     dev_ts = int(out)
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("pages.diagnostics", exc)
             self._since = (dev_ts if dev_ts is not None else time.time()) - 1.0
         tail = self._since is not None
         try:
@@ -503,8 +506,8 @@ class DiagnosticsPage(BasePage):
                     err = ""
                     try:
                         err = self.proc.stdout.read().decode("utf-8", "replace")
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        log_warn("pages.diagnostics", exc)
                     if "unknown option" in err.lower() or "unrecognized" in err.lower():
                         self.proc = subprocess.Popen(
                             [self.adb.adb_path] + self.adb._s(self._logcat_args()),
@@ -538,7 +541,8 @@ class DiagnosticsPage(BasePage):
         while proc and proc.stdout:
             try:
                 line = proc.stdout.readline()
-            except Exception:
+            except Exception as exc:
+                log_warn("pages.diagnostics", exc)
                 break
             if not line:
                 break
@@ -561,8 +565,8 @@ class DiagnosticsPage(BasePage):
                 if self._log_file:
                     self._log_file.write(text + "\n")
                     self._log_file.flush()
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("pages.diagnostics", exc)
             self.line_signal.emit(text)
 
     def _append_line(self, text):
@@ -643,11 +647,12 @@ class DiagnosticsPage(BasePage):
             try:
                 self.proc.terminate()
                 self.proc.wait(timeout=3)
-            except Exception:
+            except Exception as exc:
+                log_warn("pages.diagnostics", exc)
                 try:
                     self.proc.kill()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log_warn("pages.diagnostics", exc)
             self.proc = None
         self.timer.stop()
         self._close_log()
@@ -664,8 +669,8 @@ class DiagnosticsPage(BasePage):
         try:
             if self._log_file:
                 self._log_file.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("pages.diagnostics", exc)
         self._log_file = None
 
     def run_cmd(self):
@@ -698,8 +703,8 @@ class DiagnosticsPage(BasePage):
         try:
             with open(self.session_dir / "bookmarks.txt", "a", encoding="utf-8") as f:
                 f.write(text + "\n")
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("pages.diagnostics", exc)
 
     def _grab_screenshot(self, dst):
         rc, out, err = self.adb.run(
@@ -752,6 +757,7 @@ class DiagnosticsPage(BasePage):
                 try:
                     out = self.adb.shell(cmd, timeout=40)
                 except Exception as exc:
+                    log_warn("pages.diagnostics", exc)
                     out = f"（读取失败：{exc}）"
                 chunks.append(f"===== {title} =====\n{out.strip()}\n")
             info = {
@@ -773,8 +779,8 @@ class DiagnosticsPage(BasePage):
                 (path / "device.json").write_text(
                     json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
                 (path / "环境快照.txt").write_text(chunks, encoding="utf-8")
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("pages.diagnostics", exc)
             if not quiet:
                 self.status.setText(f"已采集设备现场快照：{path.name}")
 
@@ -1122,19 +1128,19 @@ class DiagnosticsPage(BasePage):
             if self.cap_proc:
                 self.cap_proc.terminate()
                 self.cap_proc.wait(timeout=3)
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("pages.diagnostics", exc)
         self.cap_proc = None
         try:
             # tcpdump 以 root 运行时 shell 的 pkill 无权结束，需用同一 root 方式
             serial = self.main.serial or self.adb.serial
             _root_sh(self.adb, serial, self._cap_root_mode, "pkill -f tcpdump")
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("pages.diagnostics", exc)
         try:
             self.adb.shell("pkill -f tcpdump", timeout=10)
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("pages.diagnostics", exc)
         self.btn_cap.setText("开始抓包")
         if not self.session_dir:
             self.cap_status.setText("已停止，但当前没有会话目录，文件仍在设备 /sdcard 下。")
@@ -1163,8 +1169,8 @@ class DiagnosticsPage(BasePage):
                     stats["warn"] += 1
                 if " F " in line or "\tF " in line or "FATAL EXCEPTION" in line:
                     stats["fatal"] += 1
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("pages.diagnostics", exc)
         return stats
 
     def _build_report(self):
@@ -1173,16 +1179,16 @@ class DiagnosticsPage(BasePage):
         info = {}
         try:
             info = json.loads((path / "device.json").read_text(encoding="utf-8"))
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("pages.diagnostics", exc)
         sec = int(time.time() - self._start_ts) if self._start_ts else 0
         files = []
         try:
             for f in sorted(path.rglob("*")):
                 if f.is_file():
                     files.append((str(f.relative_to(path)), human_size(f.stat().st_size)))
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("pages.diagnostics", exc)
         lines = [
             f"# 诊断报告 · {self._device_label()}",
             "",

@@ -27,6 +27,7 @@
     m.stop()
 """
 
+from tool_log import log_warn
 import collections
 import socket
 import subprocess
@@ -35,6 +36,7 @@ import time
 
 # 对外再导出，供原有 `from scrcpy_mirror import ScrcpyRecorder` 调用方使用
 from scrcpy_record import ScrcpyRecorder, ScrcpyError  # noqa: F401
+from hwdec import hwaccel_args
 from scrcpy_touch import (  # noqa: F401
     ACTION_DOWN, ACTION_MOVE, ACTION_UP, BTN_PRIMARY, touch_msg,
 )
@@ -68,9 +70,12 @@ class ScrcpyMirror(ScrcpyRecorder):
     CONTROL = True
 
     def __init__(self, adb, serial: str, jar_path, ffmpeg_path, box_w: int = 960,
-                 box_h: int = 540, screen_w: int = 0, screen_h: int = 0):
+                 box_h: int = 540, screen_w: int = 0, screen_h: int = 0,
+                 hwaccel: str = ""):
         super().__init__(adb, serial, jar_path)
         self.ffmpeg_path = str(ffmpeg_path)
+        self.hwaccel = str(hwaccel or "none")   # 实跑探测得到的解码方式，none=软解
+        self.hwaccel_fallback = False
         self.box_w = int(box_w)
         self.box_h = int(box_h)
         self.screen_w = int(screen_w or 0)      # 设备物理屏幕尺寸（wm size）
@@ -123,8 +128,8 @@ class ScrcpyMirror(ScrcpyRecorder):
             try:
                 if s:
                     s.close()          # 让阻塞在 recv 的读线程立刻退出
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("scrcpy_mirror", exc)
         self.ctrl_sock = None
         if self._rd_thread is not None:
             self._rd_thread.join(timeout=1.5)
@@ -134,8 +139,8 @@ class ScrcpyMirror(ScrcpyRecorder):
             self._feed_cond.notify_all()
         try:
             super().stop()
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("scrcpy_mirror", exc)
         # 先终止 ffmpeg（关闭管道读端）再 join 写线程：若写线程正阻塞在 stdin.write，
         # 终止 ffmpeg 会立刻让它抛 BrokenPipeError 退出（先关 stdin 反而可能卡住）。
         self._stop_ffmpeg()
@@ -152,23 +157,25 @@ class ScrcpyMirror(ScrcpyRecorder):
             return
         try:
             p.wait(timeout=0.2)
-        except Exception:
+        except Exception as exc:
+            log_warn("scrcpy_mirror", exc)
             try:
                 p.terminate()
                 p.wait(timeout=0.8)
-            except Exception:
+            except Exception as exc:
+                log_warn("scrcpy_mirror", exc)
                 try:
                     p.kill()
                     p.wait(timeout=0.8)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log_warn("scrcpy_mirror", exc)
         for stream in (getattr(p, "stdin", None), getattr(p, "stdout", None),
                        getattr(p, "stderr", None)):
             try:
                 if stream:
                     stream.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("scrcpy_mirror", exc)
 
     # ---------- 协议钩子（父类 _handshake_meta / _feed_stream 调用） ----------
     def _after_video_connect(self):
@@ -214,9 +221,15 @@ class ScrcpyMirror(ScrcpyRecorder):
         w, h = self.box_w, self.box_h
         vf = (f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
               f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2")
+        hw_args = hwaccel_args(self.hwaccel)
+        # 注意：输入侧绝不能加 `-fflags nobuffer`——实测 H.264 裸流按 NAL 分包
+        # 实时喂 pipe:0 时，nobuffer 会让 h264 解析器的 extract_extradata 吞掉
+        # 首个 IDR 帧，后续全是非 IDR 帧导致「0 frames successfully decoded」。
+        # 仅保留输出侧 `-flags low_delay` + 小 probesize 即可低延迟稳定出帧。
         args = [
             self.ffmpeg_path, "-hide_banner", "-loglevel", "error",
-            "-fflags", "nobuffer", "-flags", "low_delay",
+        ] + hw_args + [
+            "-flags", "low_delay",
             "-probesize", "32", "-analyzeduration", "0",
             "-f", "h264", "-i", "pipe:0",
             "-vf", vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
@@ -224,11 +237,25 @@ class ScrcpyMirror(ScrcpyRecorder):
         si = None
         try:
             si = self.adb._startupinfo()
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("scrcpy_mirror", exc)
         self.proc = subprocess.Popen(
             args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, startupinfo=si)
+        # 硬解初始化失败（驱动/设备占用）时立刻回退软解，不让首帧黑屏
+        if hw_args:
+            try:
+                self.proc.wait(timeout=0.12)
+            except subprocess.TimeoutExpired:
+                pass
+            if self.proc.poll() is not None:
+                self._stop_ffmpeg()
+                args = [a for a in args if a not in hw_args]
+                self.proc = subprocess.Popen(
+                    args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, startupinfo=si)
+                self.hwaccel = "none"
+                self.hwaccel_fallback = True
         self._err_thread = threading.Thread(
             target=self._drain_err, name="scrcpy-mirror-err", daemon=True)
         self._err_thread.start()
@@ -248,8 +275,8 @@ class ScrcpyMirror(ScrcpyRecorder):
                 line = raw.decode("utf-8", "replace").strip()
                 if line:
                     self.stderr_tail = (self.stderr_tail + "\n" + line)[-2000:]
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("scrcpy_mirror", exc)
 
     def _decode_loop(self):
         """从 ffmpeg stdout 攒满 box_w*box_h*3 字节即为一帧 RGB24。"""
@@ -271,6 +298,7 @@ class ScrcpyMirror(ScrcpyRecorder):
                         self.decoded += 1
                     del buf[:fb]
         except Exception as exc:
+            log_warn("scrcpy_mirror", exc)
             self.stderr_tail = (self.stderr_tail + f"\n decode: {exc}")[-2000:]
 
     def _feed(self, data: bytes, config: bool = False):
@@ -321,8 +349,8 @@ class ScrcpyMirror(ScrcpyRecorder):
             try:
                 if not getattr(stdin, "closed", False):
                     stdin.close()      # 通知 ffmpeg：输入结束
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("scrcpy_mirror", exc)
 
     def _read_loop(self):
         try:
@@ -330,6 +358,7 @@ class ScrcpyMirror(ScrcpyRecorder):
                 try:
                     self.pump(0.25)
                 except Exception as exc:
+                    log_warn("scrcpy_mirror", exc)
                     if not self._stop_evt.is_set():
                         self.stream_error = self.stream_error or f"收流异常：{exc}"
                     break

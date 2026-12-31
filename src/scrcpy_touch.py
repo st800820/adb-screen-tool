@@ -16,6 +16,9 @@
 否则发送缓冲堆积可能阻塞。socket 收发均加锁，支持 UI 线程外调用。
 """
 
+from tool_log import log_warn
+from scrcpy_session import (REMOTE_JAR, pkill_scoped, push_server_locked,
+                            server_cmd, session_begin, session_end)
 import collections
 import random
 import socket
@@ -24,8 +27,6 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-
-REMOTE_JAR = "/data/local/tmp/scrcpy-server.jar"
 
 TOUCH_TYPE = 0x02
 ACTION_DOWN, ACTION_UP, ACTION_MOVE = 0, 1, 2
@@ -96,17 +97,25 @@ class TouchSession:
                 line = raw.decode("utf-8", "replace").rstrip()
                 if line:
                     self._server_lines.append(line)
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("scrcpy_touch", exc)
 
     # ---------- 启动 ----------
     def start(self):
         if not self.jar_path.exists():
             raise TouchError(f"缺少 server jar：{self.jar_path}")
-        rc, out, err = self.adb.push(str(self.jar_path), REMOTE_JAR, timeout=120,
-                                     serial=self.serial or None)
-        if rc != 0:
-            raise TouchError(f"推送 scrcpy-server 失败：{(err or out).strip()[:200]}")
+        ok, msg = session_begin(self.adb, self.serial, self)
+        if not ok:
+            raise TouchError(msg)
+        try:
+            self._start_server()
+        except Exception as exc:
+            log_warn("scrcpy_touch", exc)
+            session_end(self.adb, self.serial, self)
+            raise
+
+    def _start_server(self):
+        push_server_locked(self.adb, self.serial, self.jar_path, TouchError, REMOTE_JAR)
         self.port = self._free_port()
         rc, out, err = self.adb.run(
             self._serial_args(["forward", f"tcp:{self.port}",
@@ -115,15 +124,12 @@ class TouchSession:
             raise TouchError(f"端口转发失败：{(err or out).strip()[:200]}")
 
         args = [
-            f"CLASSPATH={REMOTE_JAR}", "app_process", "/",
-            "com.genymobile.scrcpy.Server", "2.4",
-            f"scid={self.scid:08x}",
             "log_level=info",
             "video=false", "audio=false",
             "control=true", "tunnel_forward=true",
             "send_dummy_byte=false",
         ]
-        cmd = [self.adb.adb_path] + self._serial_args(["shell"] + args)
+        cmd = server_cmd(self.adb, self.serial, self.scid, args, REMOTE_JAR)
         self.proc = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL, startupinfo=self.adb._startupinfo())
@@ -138,11 +144,12 @@ class TouchSession:
                 self._send_touch(ACTION_MOVE, self.width // 2, self.height // 2)
             except OSError as exc:
                 raise TouchError(f"控制通道不可用：{exc}")
-        except Exception:
+        except Exception as exc:
+            log_warn("scrcpy_touch", exc)
             try:
                 self.stop()
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("scrcpy_touch", exc)
             raise
 
     def _free_port(self) -> int:
@@ -233,34 +240,30 @@ class TouchSession:
             if self.sock:
                 try:
                     self.sock.close()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log_warn("scrcpy_touch", exc)
                 self.sock = None
-        # 关闭控制通道后 server 自行退出，仍兜底清理
-        try:
-            serial = self.serial or getattr(self.adb, "serial", "")
-            if serial:
-                self.adb.shell_on(serial, "pkill -f com.genymobile.scrcpy.Server", timeout=10)
-            else:
-                self.adb.shell("pkill -f com.genymobile.scrcpy.Server", timeout=10)
-        except Exception:
-            pass
+        # 关闭控制通道 + 断 adb shell（exec 启动的 server 即退出），再按 scid 精确兜底
         proc = self.proc
         if proc is not None:
             try:
                 proc.terminate()
                 proc.wait(timeout=3)
-            except Exception:
+            except Exception as exc:
+                log_warn("scrcpy_touch", exc)
                 try:
                     proc.kill()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log_warn("scrcpy_touch", exc)
             try:
                 if getattr(proc, "stdout", None):
                     proc.stdout.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("scrcpy_touch", exc)
         self.proc = None
+        serial = self.serial or getattr(self.adb, "serial", "")
+        pkill_scoped(self.adb, serial, self.scid)
+        session_end(self.adb, serial, self)
         th = self._server_thread
         self._server_thread = None
         if th is not None and th.is_alive():
@@ -268,8 +271,8 @@ class TouchSession:
         try:
             self.adb.run(self._serial_args(["forward", "--remove", f"tcp:{self.port}"]),
                          timeout=10)
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("scrcpy_touch", exc)
 
     @property
     def alive(self):

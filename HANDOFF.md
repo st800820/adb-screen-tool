@@ -1,8 +1,18 @@
 # HANDOFF — ADB Screen Tool
 
-> 当前版本：v1.20.0（**已发布**：功能提交 `d03565e3`，其后仅文档更新提交；tag/Release `v1.20.0`（Release id 504645682），资产 `ADB_Screen_Tool.exe` 58,450,140 字节，SHA-256 `0CB903FD…8335966` 与本地一致；CI run 52862044115 test+build 全绿。本地 exe `output/ADB_Screen_Tool_v1.20.0.exe`）
+> 当前版本：v1.21.0（**本地已构建，待发布**：`output/ADB_Screen_Tool_v1.21.0.exe` 58,471,200 字节，SHA-256 `27959776…EDFB658`；上一已发布版本 v1.20.0 = 提交 `af749b58` / Release id 504645682）
 > 仓库：https://github.com/st800820/adb-screen-tool  
 > 产品目标：好看、好用、稳定
+
+## v1.21.0 历史债务与稳定性（2026-12-31，详见 `docs/20261231_v1.21.0_验收报告.md`）
+
+- **`ControlPage.__init__` 拆分 + except 债务**：457 行 `__init__` 拆为 5 个构建方法（单方法 <60 行）；新增 `src/tool_log.py` 与 `tools/except_audit.py`，231 处宽泛/裸 except 全部留有日志或收窄，CI 与 `tools/ci_check.py` 增加审计步骤，`tests/test_except_governance.py` 锁定 0 违规。
+- **同设备 scrcpy 会话互斥**：真机 `.72`/`.82` 证实 scrcpy 2.4 服务端不允许同设备并发实例（第二个握手超时）；新增 `src/scrcpy_session.py`（`session_begin/end`、`push_server_locked`、`server_cmd` 带 `exec`、`pkill_scoped` 用 `[s]cid=` 精确匹配），录制页捕获 `SESSION_BUSY_MARK` 直接提示不回退 screenrecord；真机 12/12、无残留 server。
+- **硬解探测**：`src/hwdec.py`（`adbtool/core/hwdec.py` 再导出）用内置 2 帧 H.264 样本**实跑解码**判定（非只看 `-hwaccels`），排序 d3d11va→dxva2→qsv→cuda→none，缓存并保留软解兜底；真投屏 `hwaccel` 参数 + 初始化失败回退、GUI「硬解加速」复选框与 `mirror_hwaccel` 配置、CLI `--hwdec-test`。本机实跑可用 `d3d11va/dxva2/cuda/none`（qsv 实跑失败被排除）。
+- **真投屏 0 帧解码修复**：按 NAL 分包喂 pipe:0 时输入侧 `-fflags nobuffer` 会吞掉首个 IDR（本地复现 + `.72` 实机确认），移除后软解与 `d3d11va` 均稳定出帧；单测锁定不得回退 `nobuffer`。
+- **`adb pair` 闭环**：`AdbClient.pair` 校验 IP:端口与 6 位配对码 + 成功/失败判定；新增 CLI `--pair <ip:port> <6位码>`；真机正向配对因设备未开启无线调试未实测（如实记录限制），负例 3/3 通过。
+- **GBK 控制台自检修复**：`⚠` 改为 `[!]` 且 `say()` 编码降级，`.72` `--check --with-record` 全过。
+- **验收**：单测 **123/123**、ruff 0 错、except 审计 0 违规、`tools/ci_check.py` `[OK]`；真机专项 **12/12**、端到端 **41/44**（3 项为 `.72` 宝风电视 `com.bestv.ott` 无法拉起，非代码回归）；exe 冒烟全过（58,471,200 B / SHA-256 `27959776…EDFB658`）。
 
 ## v1.20.0 体验与工程化（2026-12-25，详见 `docs/20261225_v1.20.0_体验与工程化验收报告.md`）
 

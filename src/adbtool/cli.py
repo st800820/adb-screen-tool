@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """命令行入口：自检 --check、scrcpy 自测、ffmpeg 自测与 GUI 启动。"""
 
+from tool_log import log_warn
 import os
 import sys
 import json
@@ -40,8 +41,8 @@ def _check_scrcpy(adb, serial, say, out_dir):
         m = re.search(r"(\d+)x(\d+)", adb.shell("wm size", timeout=10))
         if m:
             sw, sh = int(m.group(1)), int(m.group(2))
-    except Exception:
-        pass
+    except Exception as exc:
+        log_warn("adbtool.cli", exc)
 
     def _motion():
         for i in range(int(secs) - 1):
@@ -53,8 +54,8 @@ def _check_scrcpy(adb, serial, say, out_dir):
                     cmd = (f"input swipe {sw // 4} {sh // 4} "
                            f"{sw // 2} {sh * 3 // 4} 300")
                 adb.shell(cmd, timeout=15)
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("adbtool.cli", exc)
             time.sleep(1.0)
 
     try:
@@ -67,10 +68,11 @@ def _check_scrcpy(adb, serial, say, out_dir):
             rec.pump(0.4)
         rec.stop()
     except Exception as exc:
+        log_warn("adbtool.cli", exc)
         try:
             rec.stop()
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("adbtool.cli", exc)
         say(f"    scrcpy 复验失败：{exc}")
         return False
     if not local.exists() or local.stat().st_size == 0:
@@ -114,15 +116,16 @@ def _check_record(adb, serial, say):
         time.sleep(0.3)
     try:
         out = proc.stdout.read().decode("utf-8", "replace")
-    except Exception:
+    except Exception as exc:
+        log_warn("adbtool.cli", exc)
         out = ""
     if out.strip():
         say(f"    设备端输出：{out.strip()[:160]}")
     rc, o, e = adb.pull(remote, str(local), timeout=180)
     try:
         adb.shell_on(serial, f"rm -f {remote}", timeout=20)
-    except Exception:
-        pass
+    except Exception as exc:
+        log_warn("adbtool.cli", exc)
     if local.exists() and local.stat().st_size > 0:
         blob = local.read_bytes()
         # 容器结构校验：ftyp/moov/mdat 三个顶层 box 必须齐全且顺序合法。
@@ -147,7 +150,7 @@ def _check_record(adb, serial, say):
         say(f"    录像 {local.name}  {len(blob)} 字节  顶层 box={boxes[:6]}  "
             f"ftyp/moov/mdat={'通过' if good else '失败'}{detail}")
         if good and info and (info["frames"] < 2 or info["seconds"] < 1.0):
-            say("    ⚠ 设备端 screenrecord 输出异常（帧数/时长为 0，编码器过慢或不可用）")
+            say("    [!] 设备端 screenrecord 输出异常（帧数/时长为 0，编码器过慢或不可用）")
             return _check_scrcpy(adb, serial, say, out_dir)
         return good
     say(f"    拉取失败：{(o + e).strip()[:160]}")
@@ -167,16 +170,16 @@ def cli_check(argv):
             report_dir = app_subdir("selftest")
             report_dir.mkdir(parents=True, exist_ok=True)
             (report_dir / "check_report.txt").write_text(report, encoding="utf-8")
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("adbtool.cli", exc)
         print(report)
         if "--quiet" not in argv:
             try:
                 QApplication.instance() or QApplication(sys.argv)
                 QMessageBox.warning(None, "ADB Screen Tool 自检",
                                     "自检过程异常：\n" + report[-1200:])
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("adbtool.cli", exc)
         return 1
 
 
@@ -197,7 +200,12 @@ def _cli_check(argv):
 
     def say(text=""):
         lines.append(text)
-        print(text)
+        try:
+            print(text)
+        except UnicodeEncodeError:
+            # 窗口版 exe 在 GBK 控制台下遇到特殊符号不能崩掉自检
+            enc = getattr(sys.stdout, "encoding", None) or "gbk"
+            print(text.encode(enc, "replace").decode(enc, "replace"))
 
     say("=" * 60)
     say("ADB Screen Tool 自检")
@@ -243,8 +251,8 @@ def _cli_check(argv):
             # 息屏 / 锁屏时 screencap 会失败，先唤醒再截
             try:
                 adb.wake_screen(serial)
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("adbtool.cli", exc)
             time.sleep(0.6)
             try:
                 si = AdbClient._startupinfo()
@@ -252,7 +260,8 @@ def _cli_check(argv):
                     [adb.adb_path] + adb._s(["exec-out", "screencap", "-p"]),
                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, startupinfo=si)
                 data, _ = proc.communicate(timeout=40)
-            except Exception:
+            except Exception as exc:
+                log_warn("adbtool.cli", exc)
                 data = b""
             if data[:4] == b"\x89PNG":
                 target_png.write_bytes(data)
@@ -294,8 +303,8 @@ def _cli_check(argv):
         report_dir = app_subdir("selftest")
         report_dir.mkdir(parents=True, exist_ok=True)
         (report_dir / "check_report.txt").write_text(report, encoding="utf-8")
-    except Exception:
-        pass
+    except Exception as exc:
+        log_warn("adbtool.cli", exc)
     if "--quiet" not in argv:
         try:
             QApplication.instance() or QApplication(sys.argv)
@@ -307,8 +316,8 @@ def _cli_check(argv):
             # 自动关闭，避免无人值守场景挂起
             QTimer.singleShot(5000, box.accept)
             box.exec()
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("adbtool.cli", exc)
     return 0 if ok_all else 1
 
 
@@ -327,6 +336,7 @@ def cli_merge_test(argv) -> int:
     try:
         import mp4merge
     except Exception as exc:
+        log_warn("adbtool.cli", exc)
         print(f"[2] 导入 mp4merge 失败：{exc}")
         print("自检结论：失败")
         return 1
@@ -395,8 +405,8 @@ def main():
             # 息屏/梦镜时编码器几乎不出帧，先唤醒（v1.3 同款处理）
             try:
                 adb.wake_screen(serial)
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("adbtool.cli", exc)
             time.sleep(0.8)
             # 坐标按设备实际分辨率换算——旧实现写死手机坐标（600 1400），在 1920x1080
             # 电视上落在屏幕外，滑不动 → 静屏 → 帧数/时长判失败。
@@ -407,8 +417,8 @@ def main():
                 m = re.search(r"(\d+)x(\d+)", adb.shell("wm size", timeout=10))
                 if m:
                     sw, sh = int(m.group(1)), int(m.group(2))
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("adbtool.cli", exc)
             rec.start(out, mode=mode, audio=want_audio)
             print(f"[i] 已连接（{mode} 模式{'，请求音频' if want_audio else ''}），"
                   f"开始收流 {secs} 秒…")
@@ -423,8 +433,8 @@ def main():
                             cmd = (f"input swipe {sw // 4} {sh // 4} "
                                    f"{sw // 2} {sh * 3 // 4} 300")
                         adb.shell(cmd, timeout=15)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        log_warn("adbtool.cli", exc)
                     time.sleep(1.0)
             th = threading.Thread(target=_motion, daemon=True)
             th.start()
@@ -442,6 +452,7 @@ def main():
                   + (f"，分辨率 {rec.width}x{rec.height}" if mode == "mp4" else "")
                   + audio_info)
         except Exception as exc:
+            log_warn("adbtool.cli", exc)
             print(f"[X] 失败：{exc}")
             rec.stop()
             return 1
@@ -476,10 +487,22 @@ def main():
                 print(f"     {line}")
                 return 0
             except Exception as exc:
+                log_warn("adbtool.cli", exc)
                 print(f"[X] ffmpeg 执行失败：{exc}")
                 return 1
         print(f"[X] ffmpeg 未找到（path={p or '空'}）")
         return 1
+
+    if "--hwdec-test" in sys.argv:
+        # 打包后验证内置 ffmpeg 真实硬件解码探测（实跑 H.264 样本，非只看 -hwaccels）
+        from hwdec import probe_hwaccels
+        p = AdbClient.ffmpeg_path()
+        info = probe_hwaccels(p, refresh=True)
+        ok = "none" in info["usable"]
+        print(("[OK] " if ok else "[X] ") +
+              f"硬件解码探测：编译支持={info['methods']} 实跑可用={info['usable']} "
+              f"首选={info['preferred']}（{info['note']}）")
+        return 0 if ok else 1
 
     if "--selftest-net" in sys.argv:
         # 打包后验证 HTTPS 是否可用（ssl/OpenSSL 是否被正确收集）
@@ -492,8 +515,19 @@ def main():
             print(f"[OK] HTTPS 可用，最新发布：{data.get('tag_name')}")
             return 0
         except Exception as exc:
+            log_warn("adbtool.cli", exc)
             print(f"[X] HTTPS 不可用：{exc}")
             return 1
+
+    if "--pair" in sys.argv:
+        # 无 GUI 的命令行配对入口：python src/adbtool.py --pair <ip:port> <6位配对码>
+        idx = sys.argv.index("--pair")
+        rest = sys.argv[idx + 1:]
+        address = rest[0] if len(rest) > 0 else ""
+        code = rest[1] if len(rest) > 1 else ""
+        ok, text = AdbClient().pair(address, code)
+        print(("[OK] 配对成功：" if ok else "[X] 配对失败：") + text)
+        return 0 if ok else 1
 
     if "--check" in sys.argv:
         return cli_check(sys.argv)
@@ -509,8 +543,8 @@ def main():
             i = sys.argv.index("--size")
             w, h = sys.argv[i + 1].lower().split("x")
             win.resize(int(w), int(h))
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("adbtool.cli", exc)
     if "--dark" in sys.argv and not win.cfg["dark_mode"]:
         # 仅内存覆盖，不写回 config.json（渲染验证用）
         win.cfg.data["dark_mode"] = True

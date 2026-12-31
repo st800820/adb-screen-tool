@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """ADB 客户端、后台任务 Worker 与线程池保活。"""
 
+from tool_log import log_warn
 import os
 import sys
 import re
@@ -94,7 +95,8 @@ class AdbClient:
                     if not dst.exists() or dst.stat().st_size != src.stat().st_size:
                         shutil.copy2(src, dst)
                     return str(dst)
-                except Exception:
+                except Exception as exc:
+                    log_warn("core.adb", exc)
                     return str(Path(meipass) / "assets" / "ffmpeg.exe")
         found = shutil.which("ffmpeg")
         return found or ""
@@ -123,7 +125,8 @@ class AdbClient:
                     if not target.exists() or target.stat().st_size != f.stat().st_size:
                         shutil.copy2(f, target)
             return str(dst_root / "adb.exe")
-        except Exception:
+        except Exception as exc:
+            log_warn("core.adb", exc)
             return str(src / "adb.exe")
 
     @staticmethod
@@ -166,10 +169,11 @@ class AdbClient:
                 HWND_BROADCAST, WM_SETTINGCHANGE = 0xFFFF, 0x1A
                 ctypes.windll.user32.SendMessageTimeoutW(
                     HWND_BROADCAST, WM_SETTINGCHANGE, 0, "Environment", 2, 5000, None)
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("core.adb", exc)
             return True, f"已添加 {target} 到当前用户 PATH（新开终端生效）"
         except Exception as exc:
+            log_warn("core.adb", exc)
             return False, f"写入失败：{exc}"
 
     @staticmethod
@@ -415,13 +419,17 @@ class AdbClient:
         return rc == 0, (out + err).strip()
 
     def pair(self, address: str, code: str):
-        """Android 11+ 无线调试配对。address 形如 192.168.1.10:37129。"""
-        address = address.strip()
-        code = code.strip()
+        """Android 11+ 无线调试配对。address 形如 192.168.1.10:37129，code 为 6 位数字。"""
+        address = str(address or "").strip()
+        code = str(code or "").strip()
         if not address:
             return False, "未填写配对地址"
+        if not re.match(r"^(?:\d{1,3}\.){3}\d{1,3}:\d{2,5}$", address):
+            return False, "配对地址格式应为 IP:端口（例如 192.168.1.10:37129）"
         if not code:
             return False, "未填写配对码"
+        if not re.match(r"^\d{6}$", code):
+            return False, "配对码应为 6 位数字（设备端「使用配对码配对设备」显示）"
         try:
             rc, out, err = self.run(["pair", address, code], timeout=30)
         except AdbError as exc:
@@ -481,7 +489,8 @@ class AdbClient:
             proc = subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 startupinfo=self._startupinfo(), bufsize=0)
-        except Exception:
+        except Exception as exc:
+            log_warn("core.adb", exc)
             return ""
         import threading
         stop = time.time() + max(0.5, seconds)
@@ -490,7 +499,8 @@ class AdbClient:
             while time.time() < stop and proc.stdout:
                 try:
                     line = proc.stdout.readline()
-                except Exception:
+                except Exception as exc:
+                    log_warn("core.adb", exc)
                     break
                 if not line:
                     break
@@ -502,8 +512,8 @@ class AdbClient:
         try:
             proc.terminate()
             proc.wait(timeout=3)
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("core.adb", exc)
         return "\n".join(lines)
 
     def getprop_all(self, serial: str = "", timeout: int = 20) -> dict:
@@ -641,7 +651,8 @@ class AdbClient:
         try:
             text = self.shell_on(target, "dumpsys activity activities", timeout=20) if target \
                 else self.shell("dumpsys activity activities", timeout=20)
-        except Exception:
+        except Exception as exc:
+            log_warn("core.adb", exc)
             text = ""
         for line in (text or "").splitlines():
             if ("ResumedActivity" in line or "mResumedActivity" in line
@@ -653,7 +664,8 @@ class AdbClient:
             try:
                 win = self.shell_on(target, "dumpsys window windows", timeout=20) if target \
                     else self.shell("dumpsys window windows", timeout=20)
-            except Exception:
+            except Exception as exc:
+                log_warn("core.adb", exc)
                 win = ""
             for line in (win or "").splitlines():
                 if "mCurrentFocus" in line or "mFocusedApp" in line:
@@ -706,6 +718,7 @@ class Worker(QRunnable):
         try:
             result = self.fn()
         except Exception as exc:                      # noqa: BLE001
+            log_warn("core.adb", exc)
             try:
                 self.signals.fail.emit(str(exc))
             except RuntimeError:
@@ -724,5 +737,5 @@ def _keep(win, worker):
     try:
         worker.signals.done.connect(lambda *_: win._workers.remove(worker))
         worker.signals.fail.connect(lambda *_: win._workers.remove(worker))
-    except Exception:
-        pass
+    except Exception as exc:
+        log_warn("core.adb", exc)

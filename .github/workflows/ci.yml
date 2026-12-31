@@ -46,6 +46,9 @@ jobs:
       - name: 静态检查（ruff，E4/E7/E9/F）
         run: python -m ruff check --select E4,E7,E9,F src tests tools
 
+      - name: 异常治理审计（禁止裸 except / 静默吞错）
+        run: python tools/except_audit.py
+
       - name: 单元测试
         run: python -m unittest discover -s tests -v
 

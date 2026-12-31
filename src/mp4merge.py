@@ -25,6 +25,7 @@
 """
 
 from __future__ import annotations
+from tool_log import log_warn
 
 import os
 import struct
@@ -466,6 +467,7 @@ def merge_segments(files, out_path):
         except MergeError as exc:
             return False, str(exc)
         except Exception as exc:  # 兜底：任何解析异常都不应中断录制流程
+            log_warn("mp4merge", exc)
             return False, f"解析 {Path(p).name} 失败：{exc}"
 
     try:
@@ -605,5 +607,6 @@ def probe_duration(path):
     """读取 MP4 的媒体时长（秒）。用于自检与验证。"""
     try:
         return load_segment(path).duration
-    except Exception:
+    except Exception as exc:
+        log_warn("mp4merge", exc)
         return 0.0

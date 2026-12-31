@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """系统工具集对话框（v1.20.0 从 control.py 拆出）。"""
+from tool_log import log_warn
 import re
 
 from PySide6.QtCore import Qt, QThreadPool
@@ -355,6 +356,7 @@ class SystemToolsDialog(QDialog):
             try:
                 self._apply_state(st)
             except Exception as exc:  # noqa: BLE001
+                log_warn("control_dialogs.system_tools", exc)
                 self.status.setText(f"解析设备状态失败：{exc}")
 
         def _fail(err):

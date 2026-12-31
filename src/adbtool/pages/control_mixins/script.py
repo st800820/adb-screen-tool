@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """ControlPage 的自动化脚本 / 按键宏逻辑 Mixin（v1.20.0 从 control.py 拆出）。"""
+from tool_log import log_warn
 import re
 import threading
 import time
@@ -62,7 +63,8 @@ class ControlScriptMixin:
             try:
                 label = step_type_label(st)
                 desc = describe_step(st)
-            except Exception:
+            except Exception as exc:
+                log_warn("control_mixins.script", exc)
                 label, desc = "?", str(st)
             it0 = QTableWidgetItem(str(i + 1))
             it0.setTextAlignment(Qt.AlignCenter)
@@ -135,8 +137,8 @@ class ControlScriptMixin:
                 self._record_step({"op": "swipe", "x1": int(args[0]), "y1": int(args[1]),
                                    "x2": int(args[2]), "y2": int(args[3]),
                                    "ms": int(args[4])})
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("control_mixins.script", exc)
 
     def stop_script_rec(self):
         self._script_rec = False

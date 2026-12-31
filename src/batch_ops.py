@@ -5,6 +5,7 @@
 UI 层「批量运维」对话框为每台在线设备起一个 Worker 并行调用，互不干扰。
 """
 
+from tool_log import log_warn
 import os
 import re
 import shutil
@@ -144,12 +145,14 @@ def collect_log(adb, serial, out_dir, stamp=None, seconds=5.0):
                  "ro.build.version.sdk"):
         try:
             info[prop] = (adb.shell_on(serial, f"getprop {prop}", timeout=8) or "").strip()
-        except Exception:
+        except Exception as exc:
+            log_warn("batch_ops", exc)
             info[prop] = ""
     body = ""
     try:
         body = adb.logcat_snapshot(seconds, serial=serial) or ""
     except Exception as exc:                        # noqa: BLE001
+        log_warn("batch_ops", exc)
         body = f"（logcat 采集异常：{exc}）"
     lines = [
         f"serial: {serial}",
@@ -171,7 +174,8 @@ def device_model(adb, serial, timeout=8):
     """读取设备型号（批量运维列表显示用），失败返回空串。"""
     try:
         return (adb.shell_on(serial, "getprop ro.product.model", timeout=timeout) or "").strip()
-    except Exception:
+    except Exception as exc:
+        log_warn("batch_ops", exc)
         return ""
 
 

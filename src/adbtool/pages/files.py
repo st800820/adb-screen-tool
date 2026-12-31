@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """文件管理页与设备文件面板。"""
 
+from tool_log import log_warn
 import datetime
 
 from pathlib import Path
@@ -124,6 +125,7 @@ class RemoteDirDialog(QDialog):
                 hint.setFlags(Qt.NoItemFlags)
                 self.listw.addItem(hint)
         except Exception as e:
+            log_warn("pages.files", e)
             hint = QListWidgetItem(f"读取失败：{str(e)[:100]}")
             hint.setFlags(Qt.NoItemFlags)
             self.listw.addItem(hint)

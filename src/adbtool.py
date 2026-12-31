@@ -7,7 +7,8 @@ v1.18.3 起实现拆分到同目录的 adbtool/ 包（core / ui / pages / app / 
     --render DIR [--size WxH] [--dark]   离屏渲染全部页面
     --check SERIAL [--with-record]       真机自检
     --scrcpy-test SERIAL [秒] [mp4] [audio]
-    --ffmpeg-test / --selftest-net / --merge-test
+    --ffmpeg-test / --hwdec-test / --selftest-net / --merge-test
+    --pair <ip:port> <6位配对码>    Android 11+ 无线调试配对
 """
 import os
 import sys

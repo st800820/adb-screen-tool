@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """录屏页。"""
 
+from tool_log import log_warn
 import os
 import time
 import subprocess
@@ -132,8 +133,8 @@ class RecordPage(BasePage):
             idx = self.engine_combo.findData(cur)
             if idx >= 0:
                 self.engine_combo.setCurrentIndex(idx)
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("pages.record", exc)
         self.engine_combo.currentIndexChanged.connect(self._sync_engine)
 
         # 分辨率
@@ -291,7 +292,8 @@ class RecordPage(BasePage):
         try:
             hh, mm = daily_raw.split(":")[:2]
             self.daily_edit = QTimeEdit(QTime(int(hh), int(mm)))
-        except Exception:
+        except Exception as exc:
+            log_warn("pages.record", exc)
             self.daily_edit = QTimeEdit(QTime(9, 0, 0))
         self.daily_edit.setDisplayFormat("HH:mm:ss")
         self.daily_edit.setObjectName("FieldInput")
@@ -342,7 +344,8 @@ class RecordPage(BasePage):
         self.duration_edit.setFixedWidth(112)
         try:
             self.duration_edit.setTime(QTime(0, int(self.main.cfg["rec_duration"] or 60)))
-        except Exception:
+        except Exception as exc:
+            log_warn("pages.record", exc)
             self.duration_edit.setTime(QTime(0, 1, 0))
         durrow.addWidget(self.duration_edit)
         durrow.addWidget(QLabel("时:分:秒（00:00:00 = 手动停止）"))
@@ -568,8 +571,8 @@ class RecordPage(BasePage):
                 self.main.cfg["rec_size"] = self.size_combo.currentData() or ""
             if hasattr(self, "bitrate_spin"):
                 self.main.cfg["rec_bitrate"] = int(self.bitrate_spin.value())
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("pages.record", exc)
 
     # ---------------- 调度 ----------------
     def showEvent(self, e):
@@ -755,8 +758,8 @@ class RecordPage(BasePage):
             # scrcpy 引擎在息屏时编码器几乎不出帧，同样需要唤醒
             try:
                 adb.wake_screen(serial)
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("pages.record", exc)
             time.sleep(0.8)
             if engine == "scrcpy":
                 return {}, "mp4", ""
@@ -905,12 +908,13 @@ class RecordPage(BasePage):
                         break
                     rec.pump(0.4)
                 rec.stop()
-            except Exception:
+            except Exception as exc:
+                log_warn("pages.record", exc)
                 # 无论哪一步失败都必须清理（杀 server、撤转发），否则设备端残留进程
                 try:
                     rec.stop()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log_warn("pages.record", exc)
                 raise
             if rec.stream_error:
                 errors.append(f"视频流中途异常（已保留此前内容）：{rec.stream_error}")
@@ -935,6 +939,12 @@ class RecordPage(BasePage):
         def fail(e):
             self._proc = None
             self._rec = None
+            from scrcpy_session import SESSION_BUSY_MARK
+            if SESSION_BUSY_MARK in str(e):
+                # 同设备真投屏/触控镜像占用：回退 screenrecord 无意义，直接给明确提示
+                self.main.banner.show_msg(str(e), "err", 9000)
+                self._finish([], [str(e)])
+                return
             # 自动回退 screenrecord 引擎（每次启动只回退一次，避免循环）
             self._scrcpy_fallback = True
             self.main.banner.show_msg(
@@ -1007,8 +1017,8 @@ class RecordPage(BasePage):
                 if self._stop_flag:
                     try:
                         adb.stop_screenrecord(serial)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        log_warn("pages.record", exc)
                     try:
                         proc.wait(timeout=20)
                     except subprocess.TimeoutExpired:
@@ -1020,8 +1030,8 @@ class RecordPage(BasePage):
             try:
                 if proc.stdout:
                     out = proc.stdout.read().decode("utf-8", "replace")
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("pages.record", exc)
             out = (out or "").strip()
             if out:
                 errors.append(out[:200])
@@ -1054,8 +1064,8 @@ class RecordPage(BasePage):
                         if self._stop_flag:
                             try:
                                 adb.stop_screenrecord(serial)
-                            except Exception:
-                                pass
+                            except Exception as exc:
+                                log_warn("pages.record", exc)
                             try:
                                 proc.wait(timeout=20)
                             except subprocess.TimeoutExpired:
@@ -1067,8 +1077,8 @@ class RecordPage(BasePage):
                     try:
                         if proc.stdout:
                             out2 = proc.stdout.read().decode("utf-8", "replace")
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        log_warn("pages.record", exc)
                     out2 = (out2 or "").strip()
                     if out2:
                         errors.append(out2[:200])
@@ -1082,14 +1092,15 @@ class RecordPage(BasePage):
                 if local.exists() and not pulled:
                     pull_err = "设备端文件为 0 字节（screenrecord 未能真正启动）"
             except Exception as exc:
+                log_warn("pages.record", exc)
                 pull_err = str(exc)
             if pulled:
                 files.append(str(local))
                 self._files = list(files)
                 try:
                     adb.shell_on(serial, f"rm -f {remote}", timeout=20)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log_warn("pages.record", exc)
             else:
                 # 拉取失败：保留设备端文件，供用户用 adb 手动取回
                 errors.append(f"{remote} 拉取失败：{pull_err or '未知原因'}")
@@ -1119,12 +1130,14 @@ class RecordPage(BasePage):
         try:
             import mp4merge
         except Exception as exc:
+            log_warn("pages.record", exc)
             return files, "", [f"合并模块加载失败，已保留全部分段：{exc}"]
 
         out_path = str(Path(files[0]).parent / f"{base}.mp4")
         try:
             ok, msg = mp4merge.merge_segments(files, out_path)
         except Exception as exc:
+            log_warn("pages.record", exc)
             return files, "", [f"合并失败，已保留全部分段：{exc}"]
         if not ok:
             return files, "", [f"合并失败，已保留全部分段：{msg}"]
@@ -1155,7 +1168,8 @@ class RecordPage(BasePage):
             try:
                 rc, out, _err = self.adb.run(
                     self.adb._s(["exec-out", "screencap", "-p"]), timeout=30, binary=True)
-            except Exception:
+            except Exception as exc:
+                log_warn("pages.record", exc)
                 return b""
             return out if rc == 0 and out.startswith(b"\x89PNG") else b""
 
@@ -1234,16 +1248,16 @@ class RecordPage(BasePage):
             if not optimized:
                 try:
                     tmp.unlink(missing_ok=True)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log_warn("pages.record", exc)
             if on_done:
                 on_done(optimized)
 
         def fail(_error):
             try:
                 tmp.unlink(missing_ok=True)
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("pages.record", exc)
             if on_done:
                 on_done(False)
 
@@ -1412,8 +1426,8 @@ class RecordPage(BasePage):
             self._timer.stop()
         try:
             self._preview_timer.stop()
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("pages.record", exc)
         self._proc = None
         # 每日定时需保持待命状态，保证次日仍能自动触发
         if self.schedule_combo.currentData() != "daily":
@@ -1582,5 +1596,5 @@ class RecordPage(BasePage):
             self._stop_flag = True
             try:
                 self.adb.stop_screenrecord(self.main.serial)
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("pages.record", exc)

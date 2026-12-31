@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""发布 ADB Screen Tool v1.20.0 到 GitHub（走 REST API，绕开 git 传输层被代理阻断的问题）。
+"""发布 ADB Screen Tool v1.21.0 到 GitHub（走 REST API，绕开 git 传输层被代理阻断的问题）。
 
-上一 GitHub Release 为 v1.19.1；本版为体验与工程化版：真投屏握手异步化、drain_control 锁、
-_feed 解耦、ControlPage 拆分 + ruff、离屏 UI 冒烟进 CI。
+上一 GitHub Release 为 v1.20.0；本版为债务清理与稳定性版：ControlPage.__init__ 拆分、except 审计进 CI、
+同设备 scrcpy 会话互斥与精确清理、硬解实跑探测、adb pair 校验与 CLI、真投屏 0 帧解码修复。
 
 流程：
   1. 从 stdin 管道读 github.com 的 PAT（只在内存中出现，不落盘、不入 argv）
@@ -26,7 +26,7 @@ import urllib.request
 
 OWNER = "st800820"
 REPO = "adb-screen-tool"
-TAG = "v1.20.0"
+TAG = "v1.21.0"
 API = f"https://api.github.com/repos/{OWNER}/{REPO}"
 UPLOAD = f"https://uploads.github.com/repos/{OWNER}/{REPO}/releases"
 
@@ -36,7 +36,7 @@ PROJECT = os.environ.get(
     "PUBLISH_PROJECT",
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 EXE = os.environ.get("PUBLISH_EXE",
-                     os.path.join(PROJECT, "output", "ADB_Screen_Tool_v1.20.0.exe"))
+                     os.path.join(PROJECT, "output", "ADB_Screen_Tool_v1.21.0.exe"))
 ASSET_NAME = "ADB_Screen_Tool.exe"
 API_TIMEOUT = 600        # 普通 API 调用
 UPLOAD_TIMEOUT = 1200    # exe 资产上传：v1.19.0 实测 58MB 经代理 238s，留 5 倍余量
@@ -79,6 +79,9 @@ FILES = [
     ("src/scrcpy_mirror.py", "src/scrcpy_mirror.py", "100644"),
     ("src/scrcpy_record.py", "src/scrcpy_record.py", "100644"),
     ("src/scrcpy_touch.py", "src/scrcpy_touch.py", "100644"),
+    ("src/scrcpy_session.py", "src/scrcpy_session.py", "100644"),
+    ("src/hwdec.py", "src/hwdec.py", "100644"),
+    ("src/tool_log.py", "src/tool_log.py", "100644"),
     ("tests/test_adb_core.py", "tests/test_adb_core.py", "100644"),
     ("tests/test_app_detail_parse.py", "tests/test_app_detail_parse.py", "100644"),
     ("tests/test_app_filter.py", "tests/test_app_filter.py", "100644"),
@@ -91,6 +94,10 @@ FILES = [
     ("tests/test_scrcpy_mirror_v120.py", "tests/test_scrcpy_mirror_v120.py", "100644"),
     ("tests/test_scrcpy_record_units.py", "tests/test_scrcpy_record_units.py", "100644"),
     ("tests/test_ui_smoke.py", "tests/test_ui_smoke.py", "100644"),
+    ("tests/test_except_governance.py", "tests/test_except_governance.py", "100644"),
+    ("tests/test_scrcpy_coexist.py", "tests/test_scrcpy_coexist.py", "100644"),
+    ("tests/test_hwdec.py", "tests/test_hwdec.py", "100644"),
+    ("tests/test_adb_pair.py", "tests/test_adb_pair.py", "100644"),
     ("tests/test_strict_mp4.py", "tests/test_strict_mp4.py", "100644"),
     ("tests/test_system_tools_parse.py", "tests/test_system_tools_parse.py", "100644"),
     ("docs/03_UI设计说明.md", "docs/03_UI设计说明.md", "100644"),
@@ -118,6 +125,8 @@ FILES = [
      "docs/20261225_v1.19.1_录屏验证与审查修复验收报告.md", "100644"),
     ("docs/20261225_v1.20.0_体验与工程化验收报告.md",
      "docs/20261225_v1.20.0_体验与工程化验收报告.md", "100644"),
+    ("docs/20261231_v1.21.0_验收报告.md",
+     "docs/20261231_v1.21.0_验收报告.md", "100644"),
     ("assets/app.ico", "assets/app.ico", "100644"),
     ("assets/app-logo.png", "assets/app-logo.png", "100644"),
     ("assets/app-logo-full.png", "assets/app-logo-full.png", "100644"),
@@ -125,57 +134,53 @@ FILES = [
     ("assets/scrcpy-server.jar", "assets/scrcpy-server.jar", "100644"),
     ("assets/make_icon.py", "assets/make_icon.py", "100755"),
     ("tools/ci_check.py", "tools/ci_check.py", "100755"),
+    ("tools/except_audit.py", "tools/except_audit.py", "100755"),
     ("tools/publish_release.py", "tools/publish_release.py", "100755"),
     ("tools/render_shots.py", "tools/render_shots.py", "100755"),
 ]
 DELETES = ()
 
 COMMIT_MESSAGE = (
-    "feat(v1.20.0): 真投屏握手异步化 / drain_control 锁 / _feed 解耦；"
-    "ControlPage 拆分 + ruff；离屏 UI 冒烟进 CI"
+    "feat(v1.21.0): ControlPage.__init__ 拆分 + except 审计进 CI；同设备 scrcpy 会话互斥；"
+    "硬解实跑探测与真投屏硬解；adb pair 校验与 CLI；真投屏 0 帧解码修复"
 )
 
-RELEASE_BODY = """## v1.20.0
+RELEASE_BODY = """## v1.21.0
 
-**体验与工程化**：真投屏握手异步化、控制通道锁与管道解耦、远程控制页拆分、CI 静态检查与离屏 UI 冒烟。
-单文件、免安装、内置 adb 与 ffmpeg，约 55.7 MB。（上一 GitHub Release 为 v1.19.1。）
+**债务清理与稳定性**：`ControlPage.__init__` 拆分、历史 except 全量治理并进 CI 审计、同设备 scrcpy 会话互斥与精确清理、硬解实跑探测、adb pair 校验与 CLI，另修复真投屏 0 帧解码与 GBK 自检崩溃。单文件、免安装、内置 adb 与 ffmpeg，约 55.7 MB。（上一 GitHub Release 为 v1.20.0。）
 
-### 一、真投屏与触控镜像体验（#7）
+### 一、历史债务清理
 
-- 真投屏 / 触控镜像的 scrcpy 握手（wm size、推 server、端口转发、握手、启动 ffmpeg）从 UI 线程迁到后台 Worker：
-  打开窗口不再冻结 1.7~2.3 s（Z93A 真机实测构造 0.008 s）；连接期间画质下拉与重连按钮禁用。
-- 切画质 / 重连 / 关窗用代次计数与关闭标志处理竞态，过期握手结果立即停掉会话，不留残留 server 或业务线程。
-- 鼠标点击与拖拽滑动改走对话框专属单线程池（保序），UI 线程不再等待 220 ms 滑动或 ~1 s 的 adb input 回退。
+- `ControlPage.__init__`（457 行）按职责拆为 5 个构建方法，单方法均 <60 行；`control.py` 导出与旧导入路径保持兼容。
+- 新增 `src/tool_log.py` 与 `tools/except_audit.py`：231 处 `except Exception` / 裸 `except` 中静默吞错全部改为记录诊断日志或收窄异常；CI 与 `tools/ci_check.py` 增加异常治理审计步骤，`tests/test_except_governance.py` 锁定违规 0。
 
-### 二、稳定性修复（#8 / #9）
+### 二、同设备 scrcpy 会话互斥与精确清理
 
-- `drain_control` 与触控发送共用锁，并用 `try/finally` 保证异常后恢复 blocking 与超时，避免控制 socket 卡在非阻塞模式；触控镜像的 `drain` 同样修复。
-- 真投屏写 ffmpeg 管道改为有界队列 + 独立写线程：读 socket 线程不再阻塞在 `stdin.write`；
-  队列满时丢最旧视频帧、保留 SPS/PPS 配置帧；写失败立即标记 `stream_error`；
-  停止时先终止 ffmpeg 再回收写线程，避免管道写满导致的退出卡死。
+- 真机证实 scrcpy 2.4 服务端不允许同设备并发两个实例（第二个必然握手超时），故改为显式互斥 + 明确提示，而不是无意义回退 `screenrecord`。
+- 新增 `src/scrcpy_session.py`：按设备串行推 jar 且远端同大小跳过、启动命令带 `exec`（adb shell 断开即终止 server）、停止时按 `pkill -f '[s]cid=<hex>'` 精确清理（括号正则避免匹配自身 sh -c 而漏杀，也不误杀其它设备会话）。
+- 正在录制/真投屏/触控镜像时再次启动，会直接提示「已有录制/真投屏/触控镜像会话运行中，请先停止后再启动」；释放后可立即再启动。
 
-### 三、工程化（#12 / #13）
+### 三、硬解实跑探测与真投屏
 
-- `ControlPage` 从 3,034 行拆为 1,140 行主模块 + `control_dialogs/`（5 个对话框）+ `control_mixins/script.py`，
-  旧导入路径与 `adbtool.*` 导出保持兼容；真投屏页亮暗渲染逐像素 0 差异。
-- `requirements.txt` 锁定 `ruff==0.14.10`，CI 与 `tools/ci_check.py` 增加
-  `ruff check --select E4,E7,E9,F src tests tools`；修复 26 处既有诊断后全仓 0 错误。
-- 新增 `tests/test_ui_smoke.py`（5 项，offscreen + stub adb，不依赖设备），随 CI 单测自动运行；
-  真机端到端继续保留为手动 / 夜间任务。
+- 新增 `src/hwdec.py`：内置 2 帧 H.264 样本**实跑解码**并校验 rgb24 输出字节数（`-hwaccels` 只列编译支持，例如本机 qsv 实跑失败被正确排除）；按 d3d11va → dxva2 → qsv → cuda → none 排序、缓存结果、始终保留软解兜底。
+- 真投屏支持 `hwaccel` 参数与初始化失败自动回退软解；GUI 新增「硬解加速」复选框与 `mirror_hwaccel` 配置；新增 CLI `--hwdec-test` 便于打包后验证。
+- **修复 0 帧解码**：按 NAL 分包实时喂 `pipe:0` 时，输入侧 `-fflags nobuffer` 会让 h264 `extract_extradata` 吞掉首个 IDR，导致 `0 frames successfully decoded`（本地复现 + 真机确认）；移除后软解与 d3d11va 均稳定出帧。
 
-### 四、验证
+### 四、adb pair 与自检修复
 
-- 单元测试 **104/104**（+13），ruff 0 错误，`tools/ci_check.py` 全过（compileall + lint + 单测 + 亮暗 28 张渲染）。
-- 真机端到端回归 **44/44**；v1.20 专项探针 **7/7**（异步握手 0.008 s、20 次 drain、拖拽 0.0023 s、
-  8 s 连续流 24 帧 0 丢帧、8 次切画质/关窗无残留 server、触控镜像 3 次开关无残留）。
-- exe 冒烟：`--ffmpeg-test`、`--render` 亮/暗各 14 张、`--check --with-record`（截屏 + 录屏全部通过）、
-  `--scrcpy-test 6 mp4`（6.20 s / 52 帧 / 8.4 fps）全过；`--selftest-net` 因本机代理临时 504 未过（源码版与 curl 同失败）。
+- `AdbClient.pair` 校验 `IP:端口` 与 6 位数字配对码、判定成功/失败并给出中文提示；新增无 GUI 入口 `--pair <ip:port> <6位配对码>`。
+- 窗口版 exe 在 GBK 控制台自检输出警告符号会触发 `UnicodeEncodeError`；改为 `[!]` 并安全降级，`.72` `--check --with-record` 全过。
 
-### 五、已知限制
+### 五、验证
 
-- 真投屏帧率受设备编码器与画面变化影响；解码管道滞后时主动丢旧视频帧属预期（`feed_dropped` 可供诊断）。
-- `ControlPage.__init__` 仍为 457 行；历史 `except Exception` / `except: pass` 清理排后续版本。
-- 同设备「同时录制 + 真投屏」、硬解探测与 `adb pair` 真机实测仍未做。
+- 单元测试 **123/123**（+19），ruff 0 错误，`tools/except_audit.py` 违规 0，`tools/ci_check.py` 全过（compileall + lint + 审计 + 单测 + 亮暗 28 张渲染）。
+- 真机专项 `temp/v121_device_probe.py` **12/12**（会话互斥、无残留、硬解出帧、CLI pair 负例）；端到端 `temp/v119_tv_test.py` **41/44**（3 项为 `.72` 宝风电视 `com.bestv.ott` 无法被 monkey 拉起，属设备差异非代码回归）。
+- exe 冒烟：`--ffmpeg-test`、`--hwdec-test`（可用 `d3d11va/dxva2/cuda/none`）、`--pair`、`--render` 亮暗各 14 张、`--check --with-record`（截屏 + 录屏）、`--scrcpy-test 6 mp4`（6.00 s / 85 帧 / 14.1 fps）全过。
+
+### 六、已知限制
+
+- 设备端 scrcpy 2.4 不支持同设备并发会话，本版以显式互斥替代；如需同时录制+投屏需后续改为单会话多路复用。
+- `adb pair` 正向配对未在真机实测（在线设备未开启「使用配对码配对设备」），仅完成校验与真实 adb 错误响应验证。
 
 > 本软件仅用于自有设备的运维与调试；使用者需自行确保操作符合所在组织的合规要求。
 """

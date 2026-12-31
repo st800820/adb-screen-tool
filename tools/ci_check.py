@@ -5,8 +5,9 @@
 步骤：
   1. python -m compileall -q src tests tools      语法编译检查
   2. python -m ruff check --select E4,E7,E9,F     静态检查（与 CI 一致）
-  3. python -m unittest discover -s tests -v       单元测试
-  4. python src/adbtool.py --render ...            离屏渲染 14 页 × 亮/暗（28 张）
+  3. python tools/except_audit.py                  异常治理审计（禁止裸 except / 静默吞错）
+  4. python -m unittest discover -s tests -v       单元测试
+  5. python src/adbtool.py --render ...            离屏渲染 14 页 × 亮/暗（28 张）
 
 与 CI 唯一的差别：CI 是干净检出、直接写 config.json；本地会先备份已有
 config.json，临时写入 {startup_scan: false, auto_check_update: false}，结束后还原。
@@ -43,6 +44,7 @@ def main() -> int:
     step("语法编译检查", [sys.executable, "-m", "compileall", "-q", "src", "tests", "tools"])
     step("静态检查（ruff）", [sys.executable, "-m", "ruff", "check",
                            "--select", "E4,E7,E9,F", "src", "tests", "tools"])
+    step("异常治理审计", [sys.executable, "tools/except_audit.py"])
     step("单元测试", [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"])
 
     # 离屏渲染：临时配置（禁掉启动扫描/更新检查），结束后还原

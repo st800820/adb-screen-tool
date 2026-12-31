@@ -120,6 +120,9 @@ class ScrcpyRecordSerialTests(unittest.TestCase):
                               f"localabstract:scrcpy_{rec.scid:08x}"])
             proc = FakePopen.created[0]
             self.assertEqual(proc.cmd[:4], [adb.adb_path, "-s", "RIGHT", "shell"])
+            self.assertEqual(proc.cmd[4:7],
+                             ["CLASSPATH=" + sr.REMOTE_JAR, "exec", "app_process"])
+            self.assertIn(f"scid={rec.scid:08x}", proc.cmd)
             self.assertEqual(proc.kwargs["stdin"], sr.subprocess.DEVNULL)
             self.assertEqual(proc.kwargs["stderr"], sr.subprocess.STDOUT)
             # server 日志被 daemon 线程持续读走（#6）
@@ -129,8 +132,10 @@ class ScrcpyRecordSerialTests(unittest.TestCase):
             # stop：pkill 与 forward --remove 也固定 RIGHT
             rec.stop()
             self.assertTrue(proc.terminated)
-            self.assertIn(("RIGHT", "pkill -f com.genymobile.scrcpy.Server"),
+            self.assertIn(("RIGHT", f"pkill -f '[s]cid={rec.scid:08x}'"),
                           adb.shell_on_calls)
+            self.assertFalse(any("pkill -f com.genymobile.scrcpy.Server" in c
+                                 for _, c in adb.shell_on_calls))
             self.assertEqual(adb.run_calls[-1],
                              ["-s", "RIGHT", "forward", "--remove", f"tcp:{rec.port}"])
             self.assertEqual(adb.shell_calls, [])
@@ -167,8 +172,10 @@ class ScrcpyRecordSerialTests(unittest.TestCase):
                 with self.assertRaises(sr.ScrcpyError):
                     rec.start(Path(td) / "o.h264", mode="raw")
             self.assertTrue(FakePopen.created[0].terminated)
-            self.assertIn(("RIGHT", "pkill -f com.genymobile.scrcpy.Server"),
+            self.assertIn(("RIGHT", f"pkill -f '[s]cid={rec.scid:08x}'"),
                           adb.shell_on_calls)
+            self.assertFalse(any("pkill -f com.genymobile.scrcpy.Server" in c
+                                 for _, c in adb.shell_on_calls))
             self.assertEqual(adb.run_calls[-1][:3], ["-s", "RIGHT", "forward"])
 
     def test_touch_session_stop_uses_explicit_serial(self):
@@ -180,8 +187,10 @@ class ScrcpyRecordSerialTests(unittest.TestCase):
             session.sock = DummySock()
             session.port = 23456
             session.stop()
-            self.assertIn(("RIGHT", "pkill -f com.genymobile.scrcpy.Server"),
+            self.assertIn(("RIGHT", f"pkill -f '[s]cid={session.scid:08x}'"),
                           adb.shell_on_calls)
+            self.assertFalse(any("pkill -f com.genymobile.scrcpy.Server" in c
+                                 for _, c in adb.shell_on_calls))
             self.assertEqual(adb.run_calls[-1],
                              ["-s", "RIGHT", "forward", "--remove", "tcp:23456"])
             self.assertEqual(adb._s_calls, [])

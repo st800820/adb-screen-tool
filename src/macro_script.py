@@ -19,6 +19,7 @@ condition   条件等待 {"op": "condition", "check": "activity_contains", "valu
 每步通过 `log` 回调上报事件；`stop_event`（threading.Event）可在等待中随时中止。
 """
 
+from tool_log import log_warn
 import json
 import re
 import time
@@ -244,7 +245,8 @@ def screencap_png(adb, serial, timeout=40):
     try:
         rc, out, _err = adb.run(["-s", serial, "exec-out", "screencap", "-p"],
                                 timeout=timeout, binary=True)
-    except Exception:
+    except Exception as exc:
+        log_warn("macro_script", exc)
         return b""
     return out if rc == 0 and out[:4] == b"\x89PNG" else b""
 
@@ -257,7 +259,8 @@ def package_running(adb, serial, pkg):
     out = ""
     try:
         out = adb.shell_on(serial, f"pidof {pkg}", timeout=10) or ""
-    except Exception:
+    except Exception as exc:
+        log_warn("macro_script", exc)
         out = ""
     s = out.strip()
     if s and "not found" not in s.lower() and "no such" not in s.lower():
@@ -266,7 +269,8 @@ def package_running(adb, serial, pkg):
             return True
     try:
         ps = adb.shell_on(serial, "ps", timeout=10) or ""
-    except Exception:
+    except Exception as exc:
+        log_warn("macro_script", exc)
         ps = ""
     lines = ps.splitlines()
     for line in lines[1:] if len(lines) > 1 else lines:
@@ -298,7 +302,8 @@ def text_visible(adb, serial, value):
         if "dumped to" not in low and "error" in low:
             return False
         xml = adb.shell_on(serial, f"cat {UI_DUMP_REMOTE}", timeout=20) or ""
-    except Exception:
+    except Exception as exc:
+        log_warn("macro_script", exc)
         return False
     if "<hierarchy" not in xml:
         return False
@@ -310,7 +315,8 @@ def check_condition(adb, serial, check, value):
     if check == "activity_contains":
         try:
             pkg, act = adb.foreground_activity(serial)
-        except Exception:
+        except Exception as exc:
+            log_warn("macro_script", exc)
             return False
         hay = f"{pkg}/{act}"
         return bool(value) and value.lower() in hay.lower()
@@ -367,8 +373,8 @@ def run_script(adb, script, serial, *, stop_event=None, log=None,
         ev.update(extra)
         try:
             log(ev)
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("macro_script", exc)
 
     def result(ok, error="", stopped=False):
         return {"ok": ok, "executed": executed, "total": total, "error": error,
@@ -461,6 +467,7 @@ def run_script(adb, script, serial, *, stop_event=None, log=None,
             emit("done", detail=str(exc), ok=False)
             return result(False, str(exc))
         except Exception as exc:                      # noqa: BLE001
+            log_warn("macro_script", exc)
             msg = f"执行失败：{exc}"
             emit("step_fail", i, msg, op=op)
             emit("done", detail=msg, ok=False)

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """触控镜像窗：screencap 轮询 + scrcpy 控制通道直控（v1.20.0 从 control.py 拆出）。"""
+from tool_log import log_warn
 from PySide6.QtCore import Qt, QThreadPool, QTimer
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
@@ -90,8 +91,8 @@ class TouchMirrorDialog(QDialog):
             wh = tuple(int(x) for x in seg.split(":")[1].strip().split("x"))
             if len(wh) == 2:
                 return wh
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("control_dialogs.touch_mirror", exc)
         return (1080, 1920)
 
     def _start_session(self):
@@ -115,8 +116,8 @@ class TouchMirrorDialog(QDialog):
             if gen != self._session_gen or self._closing:
                 try:
                     s.stop()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log_warn("control_dialogs.touch_mirror", exc)
                 return
             self.session = s
             self.session_ok = True
@@ -141,8 +142,8 @@ class TouchMirrorDialog(QDialog):
         if self.session:
             try:
                 self.session.stop()
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("control_dialogs.touch_mirror", exc)
         self.session = None
         self.session_ok = False
 
@@ -260,8 +261,8 @@ class TouchMirrorDialog(QDialog):
             ctl = self.main.page("远程控制")
             if ctl is not None and hasattr(ctl, "record_pointer"):
                 ctl.record_pointer(op, *args)
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("control_dialogs.touch_mirror", exc)
 
     def closeEvent(self, e):
         self._closing = True

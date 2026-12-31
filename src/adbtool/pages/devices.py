@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """设备列表页与多设备并行监控。"""
 
+from tool_log import log_warn
 from PySide6.QtCore import Qt, QTimer, QThreadPool
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
@@ -66,7 +67,8 @@ class DeviceListDialog(QDialog):
                 it.widget().deleteLater()
         try:
             devs = self.adb.devices()
-        except Exception:
+        except Exception as exc:
+            log_warn("pages.devices", exc)
             devs = []
         if not devs:
             empty = QLabel("未发现设备：请检查 USB / 网络 adb 连接后点「刷新」。")
@@ -256,7 +258,8 @@ class DevicePickerDialog(QDialog):
         self.status.setText(f"正在扫描 {prefix}.0/24 的 5555 端口…")
         try:
             devs = dict(self.main.adb.devices())
-        except Exception:
+        except Exception as exc:
+            log_warn("pages.devices", exc)
             devs = {}
         for serial, state in devs.items():
             self._add_row(serial, serial, "已连接" if state == "device" else state, serial)
@@ -367,7 +370,8 @@ class MultiMonitorDialog(QDialog):
     def reload_devices(self):
         try:
             devs = [s for s, st in self.adb.devices() if st == "device"]
-        except Exception:
+        except Exception as exc:
+            log_warn("pages.devices", exc)
             devs = []
         for serial in list(self.cards):
             if serial not in devs:
@@ -418,7 +422,8 @@ class MultiMonitorDialog(QDialog):
     def refresh_all(self):
         try:
             devs = [s for s, st in self.adb.devices() if st == "device"]
-        except Exception:
+        except Exception as exc:
+            log_warn("pages.devices", exc)
             devs = []
         known = set(self.cards)
         if set(devs) != known:
@@ -588,7 +593,8 @@ class DevicesPage(BasePage):
                 try:
                     out[serial] = self.adb.shell_on(
                         serial, "getprop ro.product.model", timeout=6).strip()
-                except Exception:
+                except Exception as exc:
+                    log_warn("pages.devices", exc)
                     out[serial] = ""
             return out
 
@@ -703,8 +709,8 @@ class DevicesPage(BasePage):
         self.main.ip_input.set_value(ip)
         try:
             self.main.ip_input.port.setValue(int(port))
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("pages.devices", exc)
         # 复用主窗口连接流程（状态条、记住设备、首页刷新、MAC 等全部联动）
         self.main.connect_device()
         QTimer.singleShot(1500, lambda: self.lbl_manual.setText(

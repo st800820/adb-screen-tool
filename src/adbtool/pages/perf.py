@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """性能监控页与悬浮小窗。"""
 
+from tool_log import log_warn
 import time
 import datetime
 
@@ -198,8 +199,8 @@ class PerfPage(BasePage):
             avail = vals.get("MemAvailable", vals.get("MemFree", 0))
             if total:
                 return (total - avail) / total * 100
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("pages.perf", exc)
         return 0.0
 
     @staticmethod
@@ -219,8 +220,8 @@ class PerfPage(BasePage):
                 return None
             if "level" in kv:
                 return float(kv["level"])
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("pages.perf", exc)
         return 0.0
 
     @staticmethod
@@ -237,8 +238,8 @@ class PerfPage(BasePage):
                     if v.replace(".", "").isdigit():
                         t = float(v) / 10.0
                         return t if t > 0 else None
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("pages.perf", exc)
         return None
 
     def _parse_net(self, adb):
@@ -268,8 +269,8 @@ class PerfPage(BasePage):
                 tx = max((tx_total - ptx) / dt / 1024, 0)
                 return rx, tx
             self._net_prev = (now, rx_total, tx_total)
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("pages.perf", exc)
         return 0.0, 0.0
 
     def export_csv(self):
@@ -343,8 +344,8 @@ class FloatPerfWindow(QDialog):
             try:
                 x, y = (int(v) for v in geo.split(","))
                 self.move(x, y)
-            except Exception:
-                pass
+            except Exception as exc:
+                log_warn("pages.perf", exc)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)

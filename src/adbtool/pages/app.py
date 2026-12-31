@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """应用管理页：安装/卸载/停用、应用详情与权限、广告清理。"""
 
+from tool_log import log_warn
 import json
 import re
 import datetime
@@ -519,6 +520,7 @@ class AppPage(BasePage):
                         else:
                             text = text + " ｜ 推送失败：" + (perr or pout).strip()[:120]
                     except Exception as exc:
+                        log_warn("pages.app", exc)
                         text = text + f" ｜ 回退异常：{exc}"
                 results.append((apk, rc == 0, text))
             return results
@@ -635,22 +637,24 @@ class AppPage(BasePage):
     def _cache_path(self):
         try:
             return Path(self.main.cfg.path).parent / "app_labels.json"
-        except Exception:
+        except Exception as exc:
+            log_warn("pages.app", exc)
             return app_dir() / "app_labels.json"
 
     def _load_label_cache(self):
         try:
             raw = json.loads(self._cache_path().read_text(encoding="utf-8"))
             return raw if isinstance(raw, dict) else {}
-        except Exception:
+        except Exception as exc:
+            log_warn("pages.app", exc)
             return {}
 
     def _save_label_cache(self):
         try:
             self._cache_path().write_text(
                 json.dumps(self._labels, ensure_ascii=False), encoding="utf-8")
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("pages.app", exc)
 
     def _running_snapshot(self):
         """(前台包名, 进程名集合)：两次 shell 调用覆盖全部应用的状态判定。"""
@@ -663,16 +667,16 @@ class AppPage(BasePage):
                     m = re.search(r"([A-Za-z][\w.]*)/[\w.$]+", line)
                     if m:
                         fg = m.group(1)
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("pages.app", exc)
         names = set()
         try:
             for line in self.adb.shell("ps").splitlines()[1:]:
                 parts = line.split()
                 if len(parts) >= 2:
                     names.add(parts[-1])
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("pages.app", exc)
         return fg, names
 
     @staticmethod
@@ -835,7 +839,8 @@ class AppPage(BasePage):
             if path:
                 try:
                     label = label_from_apk(self.adb, path, pkg)
-                except Exception:
+                except Exception as exc:
+                    log_warn("pages.app", exc)
                     label = ""
             if label:                      # 只有真实解析结果才回填（兜底名在刷新时已填）
                 self.label_signal.emit(pkg, label)

@@ -4,6 +4,7 @@
 v1.20.0：原 3,034 行按职责拆为 `control_dialogs/`（5 个对话框）与
 `control_mixins/`（脚本逻辑），本模块保留 ControlPage 与兼容导出。
 """
+from tool_log import log_warn
 import time
 
 from pathlib import Path
@@ -49,6 +50,33 @@ class ControlPage(ControlScriptMixin, BasePage):
 
     def __init__(self, main):
         super().__init__(main)
+        self._init_state()
+        root = add_page_header(self, "远程控制", "Remote Control")
+        tabs = QTabWidget()
+        tabs.setObjectName("FlatTabs")
+        tabs.setDocumentMode(True)
+        # 文档模式下 QTabBar 会按系统浅色调画一条基线，深色模式下成白线，关掉
+        tabs.tabBar().setDrawBase(False)
+        root.addWidget(tabs, 1)
+
+        self._build_remote_tab(tabs)
+        self._build_file_tab(tabs)
+        self._build_auto_tab(tabs)
+        self._build_system_tab(tabs)
+
+        self.refresh_presets()
+        self.refresh_macros()
+        self.refresh_scripts()
+
+    @staticmethod
+    def _make_tab():
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 8, 0, 0)
+        lay.setSpacing(12)
+        return w, lay
+
+    def _init_state(self):
         self._apps = []          # [(name, pkg)]
         self._macro_rec = False
         self._macro_buf = []
@@ -65,23 +93,9 @@ class ControlPage(ControlScriptMixin, BasePage):
         self._hold_pool.setMaxThreadCount(1)
         self._hold_gen = 0       # 松开/切页/断连时递增，丢弃已排队但过期的按键
 
-        root = add_page_header(self, "远程控制", "Remote Control")
-        tabs = QTabWidget()
-        tabs.setObjectName("FlatTabs")
-        tabs.setDocumentMode(True)
-        # 文档模式下 QTabBar 会按系统浅色调画一条基线，深色模式下成白线，关掉
-        tabs.tabBar().setDrawBase(False)
-        root.addWidget(tabs, 1)
-
-        def _tab():
-            w = QWidget()
-            lay = QVBoxLayout(w)
-            lay.setContentsMargins(0, 8, 0, 0)
-            lay.setSpacing(12)
-            return w, lay
-
+    def _build_remote_tab(self, tabs):
         # ================= Tab 1：遥控器 + 文本推送 =================
-        t_remote, remote_lay = _tab()
+        t_remote, remote_lay = self._make_tab()
         remote = Card("遥控器")
 
         def mk_button(text, kind, handler, danger=False, red_icon=False, hold_code=None):
@@ -107,7 +121,8 @@ class ControlPage(ControlScriptMixin, BasePage):
             "勾选本项时首次按下会叠加一次滑动（连发期间不重复滑动）。")
         try:
             self.chk_touch.setChecked(bool(self.main.cfg["rc_touch_swipe"]))
-        except Exception:
+        except Exception as exc:
+            log_warn("pages.control", exc)
             self.chk_touch.setChecked(False)
         self.chk_touch.toggled.connect(
             lambda v: self.main.cfg.__setitem__("rc_touch_swipe", bool(v)))
@@ -176,94 +191,17 @@ class ControlPage(ControlScriptMixin, BasePage):
         remote_lay.addStretch(1)
         tabs.addTab(t_remote, "遥控器")
 
+    def _build_file_tab(self, tabs):
         # ================= Tab 2：文件传输 =================
-        t_file, file_lay = _tab()
-        self.file = FilePanel(main)
+        t_file, file_lay = self._make_tab()
+        self.file = FilePanel(self.main)
         self.embedded_pages = [self.file]
         file_lay.addWidget(self.file, 1)
         tabs.addTab(t_file, "文件传输")
 
-        # ================= Tab 3：显示与系统 =================
-        t_sys, sys_lay = _tab()
-
-        display_card = Card("显示快捷设置")
-        display_card.add(QLabel("调整设备屏幕亮度与方向，设置立即应用到当前连接的设备。"))
-        display_row = QHBoxLayout()
-        display_row.addWidget(self._field_label("亮度"))
-        self.display_brightness = QSpinBox()
-        self.display_brightness.setRange(0, 255)
-        self.display_brightness.setValue(128)
-        self.display_brightness.setSuffix(" / 255")
-        self.display_brightness.setFixedWidth(118)
-        display_row.addWidget(self.display_brightness)
-        display_row.addSpacing(12)
-        display_row.addWidget(self._field_label("方向"))
-        self.display_rotation = QComboBox()
-        for label, value in (("跟随自动旋转", "auto"), ("竖屏", "portrait"),
-                             ("横屏", "landscape"), ("反向竖屏", "reverse")):
-            self.display_rotation.addItem(label, value)
-        display_row.addWidget(self.display_rotation, 1)
-        self.btn_apply_display = QPushButton("应用设置")
-        self.btn_apply_display.setObjectName("PrimaryButton")
-        self.btn_apply_display.clicked.connect(self.apply_display_settings)
-        display_row.addWidget(self.btn_apply_display)
-        display_card.add_layout(display_row)
-        sys_lay.addWidget(display_card)
-
-        # ---- 系统工具集入口（分辨率/DPI、动画缩放、默认桌面、时区、预装停用） ----
-        tools_card = Card("系统工具集")
-        tools_row = QHBoxLayout()
-        tools_row.setSpacing(8)
-        tools_row.addWidget(self._hint(
-            "分辨率与 DPI 调整 / 重置、动画缩放、默认桌面、时区、预装应用停用与启用；"
-            "每次修改自动回读校验。"), 1)
-        self.btn_sys_tools = QPushButton("打开系统工具…")
-        self.btn_sys_tools.setObjectName("SoftButton")
-        self.btn_sys_tools.clicked.connect(self.open_system_tools)
-        tools_row.addWidget(self.btn_sys_tools)
-        tools_card.add_layout(tools_row)
-        sys_lay.addWidget(tools_card)
-
-        # ---- 当前前台应用（原「我的应用」面板精简：只保留前台操作） ----
-        fg_card = Card("当前前台应用")
-        fg_top = QHBoxLayout()
-        fg_top.setSpacing(8)
-        self.fg_pkg = QLabel("—")
-        self.fg_pkg.setObjectName("InfoValue")
-        self.fg_pkg.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.fg_pkg.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.fg_pkg.setMinimumWidth(80)
-        fg_top.addWidget(self.fg_pkg, 1)
-        self.btn_fg = QPushButton("刷新")
-        self.btn_fg.setObjectName("GhostButton")
-        self.btn_fg.clicked.connect(self.refresh_foreground)
-        fg_top.addWidget(self.btn_fg)
-        fg_card.add_layout(fg_top)
-        self.fg_act = QLabel("—")
-        self.fg_act.setVisible(False)
-
-        fg_btns = QHBoxLayout()
-        fg_btns.setSpacing(6)
-        for text, fn, danger in (("结束进程", self.stop_foreground, False),
-                                 ("清理数据", self.clear_foreground_data, True),
-                                 ("卸载", self.uninstall_foreground, True),
-                                 ("导出 APK", self.export_foreground_apk, False)):
-            b = QPushButton(text)
-            b.setObjectName("DangerButton" if danger else "SoftButton")
-            b.setMinimumHeight(30)
-            b.clicked.connect(fn)
-            fg_btns.addWidget(b)
-        fg_btns.addStretch(1)
-        fg_card.add_layout(fg_btns)
-        sys_lay.addWidget(fg_card)
-
-        # 旧「我的应用」列表面板已并入「应用管理」页：保留隐藏表格兼容后台刷新逻辑
-        self.app_table = QTableWidget(0, 3, self)
-        self.app_table.setVisible(False)
-        self._apps_panel_removed = True
-
+    def _build_auto_tab(self, tabs):
+        t_auto, auto_lay = self._make_tab()
         # ================= Tab 4：自动化（应用预设 + 按键宏） =================
-        t_auto, auto_lay = _tab()
 
         # ---- 应用启动预设 ----
         preset = Card("应用启动预设")
@@ -445,6 +383,86 @@ class ControlPage(ControlScriptMixin, BasePage):
         auto_scroll.setWidget(t_auto)
         tabs.addTab(auto_scroll, "自动化")
 
+    def _build_system_tab(self, tabs):
+        t_sys, sys_lay = self._make_tab()
+        # ================= Tab 3：显示与系统 =================
+
+        display_card = Card("显示快捷设置")
+        display_card.add(QLabel("调整设备屏幕亮度与方向，设置立即应用到当前连接的设备。"))
+        display_row = QHBoxLayout()
+        display_row.addWidget(self._field_label("亮度"))
+        self.display_brightness = QSpinBox()
+        self.display_brightness.setRange(0, 255)
+        self.display_brightness.setValue(128)
+        self.display_brightness.setSuffix(" / 255")
+        self.display_brightness.setFixedWidth(118)
+        display_row.addWidget(self.display_brightness)
+        display_row.addSpacing(12)
+        display_row.addWidget(self._field_label("方向"))
+        self.display_rotation = QComboBox()
+        for label, value in (("跟随自动旋转", "auto"), ("竖屏", "portrait"),
+                             ("横屏", "landscape"), ("反向竖屏", "reverse")):
+            self.display_rotation.addItem(label, value)
+        display_row.addWidget(self.display_rotation, 1)
+        self.btn_apply_display = QPushButton("应用设置")
+        self.btn_apply_display.setObjectName("PrimaryButton")
+        self.btn_apply_display.clicked.connect(self.apply_display_settings)
+        display_row.addWidget(self.btn_apply_display)
+        display_card.add_layout(display_row)
+        sys_lay.addWidget(display_card)
+
+        # ---- 系统工具集入口（分辨率/DPI、动画缩放、默认桌面、时区、预装停用） ----
+        tools_card = Card("系统工具集")
+        tools_row = QHBoxLayout()
+        tools_row.setSpacing(8)
+        tools_row.addWidget(self._hint(
+            "分辨率与 DPI 调整 / 重置、动画缩放、默认桌面、时区、预装应用停用与启用；"
+            "每次修改自动回读校验。"), 1)
+        self.btn_sys_tools = QPushButton("打开系统工具…")
+        self.btn_sys_tools.setObjectName("SoftButton")
+        self.btn_sys_tools.clicked.connect(self.open_system_tools)
+        tools_row.addWidget(self.btn_sys_tools)
+        tools_card.add_layout(tools_row)
+        sys_lay.addWidget(tools_card)
+
+        # ---- 当前前台应用（原「我的应用」面板精简：只保留前台操作） ----
+        fg_card = Card("当前前台应用")
+        fg_top = QHBoxLayout()
+        fg_top.setSpacing(8)
+        self.fg_pkg = QLabel("—")
+        self.fg_pkg.setObjectName("InfoValue")
+        self.fg_pkg.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.fg_pkg.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.fg_pkg.setMinimumWidth(80)
+        fg_top.addWidget(self.fg_pkg, 1)
+        self.btn_fg = QPushButton("刷新")
+        self.btn_fg.setObjectName("GhostButton")
+        self.btn_fg.clicked.connect(self.refresh_foreground)
+        fg_top.addWidget(self.btn_fg)
+        fg_card.add_layout(fg_top)
+        self.fg_act = QLabel("—")
+        self.fg_act.setVisible(False)
+
+        fg_btns = QHBoxLayout()
+        fg_btns.setSpacing(6)
+        for text, fn, danger in (("结束进程", self.stop_foreground, False),
+                                 ("清理数据", self.clear_foreground_data, True),
+                                 ("卸载", self.uninstall_foreground, True),
+                                 ("导出 APK", self.export_foreground_apk, False)):
+            b = QPushButton(text)
+            b.setObjectName("DangerButton" if danger else "SoftButton")
+            b.setMinimumHeight(30)
+            b.clicked.connect(fn)
+            fg_btns.addWidget(b)
+        fg_btns.addStretch(1)
+        fg_card.add_layout(fg_btns)
+        sys_lay.addWidget(fg_card)
+
+        # 旧「我的应用」列表面板已并入「应用管理」页：保留隐藏表格兼容后台刷新逻辑
+        self.app_table = QTableWidget(0, 3, self)
+        self.app_table.setVisible(False)
+        self._apps_panel_removed = True
+
         # ================= Tab 3 续：快捷操作宫格（彩色图标入口） =================
         quick = Card("快捷操作")
         quick_grid = QGridLayout()
@@ -501,9 +519,6 @@ class ControlPage(ControlScriptMixin, BasePage):
         sys_scroll.setWidget(t_sys)
         tabs.insertTab(2, sys_scroll, "显示与系统")
 
-        self.refresh_presets()
-        self.refresh_macros()
-        self.refresh_scripts()
 
     # ---------- 小工具 ----------
     @staticmethod
@@ -556,8 +571,8 @@ class ControlPage(ControlScriptMixin, BasePage):
                     return  # 已松开/切页，丢弃过期按键
                 try:
                     adb.shell(cmd, timeout=8)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log_warn("pages.control", exc)
 
         self._hold_pool.start(_KeyTask())
 
@@ -588,7 +603,8 @@ class ControlPage(ControlScriptMixin, BasePage):
                 wh = tuple(int(x) for x in seg.split(":")[1].strip().split("x"))
                 if len(wh) != 2:
                     raise ValueError(out)
-            except Exception:
+            except Exception as exc:
+                log_warn("pages.control", exc)
                 wh = (1080, 1920)
             self._cached_wh = wh
         return wh
@@ -709,12 +725,14 @@ class ControlPage(ControlScriptMixin, BasePage):
             out = self.adb.shell("pm list packages -3")
             try:
                 ps = self.adb.shell("ps")
-            except Exception:
+            except Exception as exc:
+                log_warn("pages.control", exc)
                 ps = ""
             alive = {line.split()[-1] for line in ps.splitlines()[1:] if line.split()}
             try:
                 fg = self.adb.foreground_activity()[0]
-            except Exception:
+            except Exception as exc:
+                log_warn("pages.control", exc)
                 fg = ""
             rows = []
             for line in out.splitlines():
@@ -928,8 +946,8 @@ class ControlPage(ControlScriptMixin, BasePage):
                     cached += val
                 elif key == "MemTotal":
                     total = val
-        except Exception:
-            pass
+        except Exception as exc:
+            log_warn("pages.control", exc)
         if avail:
             return avail
         return min(total, free + cached) if total else free
@@ -944,7 +962,8 @@ class ControlPage(ControlScriptMixin, BasePage):
             before = self._mem_available()
             try:
                 fg = self.adb.foreground_activity()[0]
-            except Exception:
+            except Exception as exc:
+                log_warn("pages.control", exc)
                 fg = ""
             out = self.adb.shell("pm list packages -3")
             pkgs = [line.strip()[len("package:"):] for line in out.splitlines()
@@ -956,8 +975,8 @@ class ControlPage(ControlScriptMixin, BasePage):
                 try:
                     self.adb.shell(f"am force-stop {pkg}", timeout=15)
                     done += 1
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log_warn("pages.control", exc)
             return done, len(pkgs), fg, before, self._mem_available()
 
         def done(res):
@@ -1010,6 +1029,7 @@ class ControlPage(ControlScriptMixin, BasePage):
             self.quick_status.setText("屏幕亮度与方向设置已发送")
             self.main.banner.show_msg("显示设置已应用到设备", "ok", 4000)
         except Exception as exc:
+            log_warn("pages.control", exc)
             self.quick_status.setText(f"应用显示设置失败：{exc}")
             self.main.banner.show_msg(f"应用显示设置失败：{exc}", "err", 6000)
 
@@ -1117,6 +1137,7 @@ class ControlPage(ControlScriptMixin, BasePage):
         try:
             self.key(step.get("code", "BACK"), quiet=True)
         except Exception as exc:
+            log_warn("pages.control", exc)
             self.macro_status.setText(f"回放失败：{exc}")
             return
         if self._play_index >= len(steps):
