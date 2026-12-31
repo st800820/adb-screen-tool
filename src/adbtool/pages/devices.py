@@ -539,7 +539,7 @@ class DevicesPage(BasePage):
         ip_row.addWidget(QLabel("IP 地址"))
         self.ip_edit = QLineEdit()
         self.ip_edit.setObjectName("FieldInput")
-        self.ip_edit.setPlaceholderText("192.168.76.73")
+        self.ip_edit.setPlaceholderText("192.0.2.10")
         ip_row.addWidget(self.ip_edit, 1)
         ip_row.addWidget(QLabel("端口"))
         self.port_edit = QLineEdit("5555")
@@ -700,7 +700,7 @@ class DevicesPage(BasePage):
         port = self.port_edit.text().strip() or "5555"
         parts = ip.split(".")
         if len(parts) != 4 or not all(p.isdigit() and 0 <= int(p) <= 255 for p in parts):
-            self.lbl_manual.setText("IP 格式不正确，请输入 4 段数字，例如 192.168.76.73")
+            self.lbl_manual.setText("IP 格式不正确，请输入 4 段数字，例如 192.0.2.10")
             return
         if not port.isdigit() or not (1 <= int(port) <= 65535):
             self.lbl_manual.setText("端口应为 1–65535 的数字")

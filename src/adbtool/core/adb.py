@@ -446,6 +446,18 @@ class AdbClient:
         rc, out, _ = self.run(["-s", target, "get-state"], timeout=15)
         return out.strip() if rc == 0 else ""
 
+    def is_online(self, serial: str = "") -> bool:
+        """快速判定指定设备是否在线（心跳用，5 秒超时，不改 self.serial）。"""
+        target = serial or self.serial
+        if not target:
+            return False
+        try:
+            rc, out, _ = self.run(["-s", target, "get-state"], timeout=5)
+            return rc == 0 and out.strip() == "device"
+        except Exception as exc:  # noqa: BLE001
+            log_warn("core.adb", exc)
+            return False
+
     # ---------- 常用操作 ----------
     def shell(self, cmd: str, timeout: int = 30) -> str:
         rc, out, err = self.run(self._s(["shell", cmd]), timeout=timeout)

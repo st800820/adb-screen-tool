@@ -5,13 +5,14 @@ import re
 
 from PySide6.QtCore import Qt, QThreadPool
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel,
+    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel,
     QListWidget, QMessageBox, QPushButton, QScrollArea, QSpinBox,
     QVBoxLayout, QWidget,
 )
 
 from ...core.adb import Worker, _keep
 from ...core.emmc import _is_root, _root_sh
+from clean_boost import CLEAN_ITEMS, DEFAULT_KEYS, run_clean_boost
 from ...core.sysparse import (
     parse_disabled_packages, parse_home_activities, parse_resolve_component,
     parse_wm_density, parse_wm_size,
@@ -259,6 +260,32 @@ class SystemToolsDialog(QDialog):
         d2.addStretch(1)
         c_dis.add_layout(d2)
         body.addWidget(c_dis)
+
+        # ================= 卡片 5：清除加速（一键清理） =================
+        c_clean = Card("清除加速（一键清理）")
+        c_clean.add(self._hint(
+            "逐项列明清理范围，默认仅勾选安全项；高影响项须主动勾选并二次确认。"
+            "不会删除照片 / 短信 / 联系人 / 应用私有数据。"))
+        self.clean_checks = {}
+        for it in CLEAN_ITEMS:
+            cb = QCheckBox(f"{it['label']} — {it['detail']}")
+            cb.setObjectName("Hint")
+            cb.setChecked(it["key"] in DEFAULT_KEYS)
+            cb.setToolTip(it["detail"])
+            self.clean_checks[it["key"]] = cb
+            c_clean.add(cb)
+        c_row = QHBoxLayout()
+        self.btn_clean = QPushButton("开始清除加速")
+        self.btn_clean.setObjectName("SoftButton")
+        self.btn_clean.clicked.connect(self.clean_boost)
+        c_row.addWidget(self.btn_clean)
+        c_row.addStretch(1)
+        c_clean.add_layout(c_row)
+        self.lbl_clean = QLabel("—")
+        self.lbl_clean.setObjectName("Hint")
+        self.lbl_clean.setWordWrap(True)
+        c_clean.add(self.lbl_clean)
+        body.addWidget(c_clean)
         body.addStretch(1)
 
         self.status = QLabel("正在读取设备系统设置…")
@@ -667,3 +694,57 @@ class SystemToolsDialog(QDialog):
                 self.status.setText(
                     "启用未生效：" + (bad[0][1][:140] if bad and bad[0][1] else "设备无返回"))
         self._bg(job, done)
+
+    def clean_boost(self):
+        """执行清除加速：逐项列明范围 + 二次确认 + 后台执行 + 结果汇总。"""
+        if not getattr(self.main, "connected", False):
+            self.status.setText("未连接设备，无法执行清除加速。")
+            return
+        if self._busy:
+            return
+        keys = [k for k, cb in self.clean_checks.items() if cb.isChecked()]
+        if not keys:
+            self.lbl_clean.setText("请至少勾选一个清理项。")
+            return
+        labels = [next(it["label"] for it in CLEAN_ITEMS if it["key"] == k) for k in keys]
+        risky = [k for k in keys if k not in DEFAULT_KEYS]
+        msg = "本次将执行以下清理：\n  • " + "\n  • ".join(labels) + "\n\n"
+        if risky:
+            msg += ("其中包含高影响项（会停止后台应用 / 删除应用外部缓存 / 清空 logcat），"
+                    "可能导致正在运行的任务中断或老设备 logd 卡死。\n\n")
+        msg += "确认继续？"
+        if QMessageBox.warning(self, "确认清除加速", msg,
+                               QMessageBox.Yes | QMessageBox.No,
+                               QMessageBox.No) != QMessageBox.Yes:
+            return
+        adb, serial = self.main.adb, self.main.serial
+        self._busy = True
+        self.btn_clean.setEnabled(False)
+        self.lbl_clean.setText("正在清理…")
+
+        def job():
+            return run_clean_boost(adb, serial, keys)
+
+        def done(res):
+            self._busy = False
+            self.btn_clean.setEnabled(True)
+            ok_n = sum(1 for it in res["items"] if it["ok"])
+            freed = res["freed_kb"]
+            freed_text = f"约 {freed / 1024:.1f} MB" if freed >= 1024 else f"{freed} KB"
+            summary = (f"完成 {ok_n}/{len(res['items'])} 项；"
+                       f"pm trim-caches 报告释放 {freed_text}（其余项不统计字节）")
+            self.lbl_clean.setText(summary)
+            self.status.setText(summary)
+            self.main.banner.show_msg(f"清除加速：{summary}", "ok", 6000)
+
+        def fail(e):
+            self._busy = False
+            self.btn_clean.setEnabled(True)
+            self.lbl_clean.setText(f"清除加速失败：{e}")
+            self.status.setText(f"清除加速失败：{e}")
+
+        w = Worker(job)
+        _keep(self.main, w)
+        w.signals.done.connect(done)
+        w.signals.fail.connect(fail)
+        QThreadPool.globalInstance().start(w)

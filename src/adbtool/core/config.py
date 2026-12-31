@@ -40,6 +40,7 @@ class Config:
         "rec_end": "",             # 指定结束日期时间（ISO 格式），空 = 不启用
         # 启动与设备记忆
         "startup_scan": True,      # 启动后自动扫描当前网段并弹出设备选择
+        "auto_reconnect": True,    # 心跳检测断线后自动尝试重连一次（v1.22）
         "known_devices": [],       # [{"serial": "...", "name": "...", "last": "..."}]
         # 录制后是否把 VFR 时间表规整为 CFR
         "rec_cfr": True,
@@ -50,6 +51,10 @@ class Config:
         "rec_remux": True,         # 录制完成后 ffmpeg faststart 重封装（流复制，秒级）
         "rc_touch_swipe": False,   # 遥控器上下键是否联动触屏滑动
         "mirror_hwaccel": True,    # 真投屏是否启用实跑探测通过的硬件解码
+        # 局域网扫描参数与历史（v1.22）
+        "scan_timeout": 0.4,       # 单主机 TCP 探测超时（秒）
+        "scan_workers": 64,        # 扫描并发线程数
+        "scan_history": [],        # [{"prefix": "...", "port": 5555, "hits": N, "time": "..."}]
         # 版本检查
         "auto_check_update": True,
         "skip_version": "",

@@ -176,6 +176,44 @@ class UiSmokeTests(unittest.TestCase):
         dlg.close()
         self.assertTrue(dlg._closing)
 
+    def test_v122_enhanced_controls(self):
+        """v1.22 B 五项关键控件构建与纯 UI 逻辑（不碰设备）。"""
+        scan = self.win.page("局域网扫描")
+        self.assertGreaterEqual(scan.nic_combo.count(), 1)
+        self.assertGreaterEqual(scan.timeout_spin.value(), 0.1)
+        self.assertGreaterEqual(scan.workers_spin.value(), 8)
+        scan._record_history("192.0.2", 5555, 3)
+        self.assertGreaterEqual(scan.history_combo.count(), 2)
+        scan._on_history_selected(1)
+        self.assertEqual(scan.prefix_edit.prefix(), "192.0.2")
+        self.assertEqual(scan.port_spin.value(), 5555)
+
+        storage = self.win.page("存储备份")
+        self.assertEqual(storage.part_table.columnCount(), 4)
+        storage._parts = [("boot", "/dev/block/by-name/boot", 12),
+                          ("userdata", "/dev/block/by-name/userdata", 16000)]
+        storage._checked_names.clear()
+        storage._checked_init = False
+        storage._render_parts()
+        self.assertEqual([r[0] for r in storage._checked_parts()], ["boot"])
+        storage._set_all_checks(small=False)
+        self.assertEqual(storage._checked_parts(), [])
+        storage._append_console("probe line")
+        self.assertIn("probe line", storage.console.toPlainText())
+        storage._on_backup_progress(1, 2, "boot")
+        self.assertEqual(storage.progress.value(), 1)
+
+        settings = self.win.page("设置")
+        self.assertIsNotNone(settings.reconnect_cb)
+        self.assertIsNotNone(settings.btn_adb_diag)
+        self.assertIsNotNone(settings.adb_diag_view)
+        self.assertTrue(self.win.cfg["auto_reconnect"])
+
+        tools = SystemToolsDialog(self.win)
+        self.assertEqual(len(tools.clean_checks), 5)
+        self.assertEqual(sum(cb.isChecked() for cb in tools.clean_checks.values()), 2)
+        tools.close()
+
 
 if __name__ == "__main__":
     unittest.main()

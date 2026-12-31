@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
 
 from ..core.adb import AdbClient
 from ..core.constants import APP_VERSION
+from adb_service import diagnose_adb_service, restart_adb_service
 from ..ui.widgets import BasePage, Card, add_page_header
 
 
@@ -60,6 +61,9 @@ class SettingsPage(BasePage):
         self.startup_cb = QCheckBox("启动时扫描当前网段并弹出设备选择框（只列出，不自动连接）")
         self.startup_cb.setChecked(bool(self.main.cfg["startup_scan"]))
         form.addRow("启动行为", self.startup_cb)
+        self.reconnect_cb = QCheckBox("设备离线时每 30 秒心跳检测，并自动尝试重连一次")
+        self.reconnect_cb.setChecked(bool(self.main.cfg["auto_reconnect"]))
+        form.addRow("断线恢复", self.reconnect_cb)
         self.update_cb = QCheckBox("启动时自动检查新版本")
         self.update_cb.setChecked(bool(self.main.cfg["auto_check_update"]))
         form.addRow("更新检查", self.update_cb)
@@ -104,6 +108,25 @@ class SettingsPage(BasePage):
         env_note.setObjectName("Hint")
         env_note.setWordWrap(True)
         env_card.add(env_note)
+
+        svc_row = QHBoxLayout()
+        svc_row.setSpacing(8)
+        self.btn_adb_diag = QPushButton("诊断 5037 端口")
+        self.btn_adb_diag.setObjectName("SoftButton")
+        self.btn_adb_diag.clicked.connect(self.diagnose_adb)
+        svc_row.addWidget(self.btn_adb_diag)
+        self.btn_adb_restart = QPushButton("重启 ADB 服务")
+        self.btn_adb_restart.setObjectName("GhostButton")
+        self.btn_adb_restart.setToolTip("执行 adb kill-server → start-server → devices")
+        self.btn_adb_restart.clicked.connect(self.restart_adb)
+        svc_row.addWidget(self.btn_adb_restart)
+        svc_row.addStretch(1)
+        env_card.add_layout(svc_row)
+        self.adb_diag_view = QPlainTextEdit()
+        self.adb_diag_view.setReadOnly(True)
+        self.adb_diag_view.setMaximumHeight(96)
+        self.adb_diag_view.setObjectName("LogBox")
+        env_card.add(self.adb_diag_view)
         root.addWidget(env_card)
         self.refresh_env_label()
         QTimer.singleShot(600, self.refresh_root_state)
@@ -329,6 +352,7 @@ class SettingsPage(BasePage):
         cfg["timeout"] = self.timeout_spin.value()
         cfg["save_dir"] = self.save_dir_edit.text().strip()
         cfg["startup_scan"] = self.startup_cb.isChecked()
+        cfg["auto_reconnect"] = self.reconnect_cb.isChecked()
         cfg["auto_check_update"] = self.update_cb.isChecked()
         self.main.adb = AdbClient(cfg["adb_path"] or AdbClient.locate())
         if self.main.serial:
@@ -339,3 +363,47 @@ class SettingsPage(BasePage):
                 extra.adb = self.main.adb
         self.main.page("屏幕截取").dir_edit.setText(str(self.main.save_dir()))
         self.main.banner.show_msg("设置已保存", "ok", 4000)
+
+    def diagnose_adb(self):
+        """诊断本机 adb server 与 5037 端口占用（不结束任何第三方进程）。"""
+        self.btn_adb_diag.setEnabled(False)
+        self.adb_diag_view.setPlainText("正在诊断…")
+        adb_path = self.adb_edit.text().strip() or AdbClient.locate()
+
+        def job():
+            return diagnose_adb_service(adb_path)
+
+        def done(res):
+            self.btn_adb_diag.setEnabled(True)
+            self.adb_diag_view.setPlainText("\n".join(res["lines"]) + "\n\n" + res["hint"])
+            self.main.banner.show_msg(res["hint"], "ok" if res["ok"] else "err", 6000)
+
+        self.worker(job, on_done=done,
+                    on_fail=lambda e: (self.btn_adb_diag.setEnabled(True),
+                                       self.adb_diag_view.setPlainText(f"诊断失败：{e}")))
+
+    def restart_adb(self):
+        """二次确认后重启本机 adb server。"""
+        if QMessageBox.question(
+                self, "重启 ADB 服务",
+                "将执行 adb kill-server → start-server，可能短暂中断当前连接。\n确认继续？",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        self.btn_adb_restart.setEnabled(False)
+        self.adb_diag_view.setPlainText("正在重启 adb server…")
+        adb_path = self.adb_edit.text().strip() or AdbClient.locate()
+
+        def job():
+            return restart_adb_service(adb_path)
+
+        def done(res):
+            self.btn_adb_restart.setEnabled(True)
+            ok, text = res
+            self.adb_diag_view.setPlainText(text)
+            self.main.banner.show_msg("ADB 服务已重启" if ok else "ADB 服务重启失败",
+                                      "ok" if ok else "err", 6000)
+            self.diagnose_adb()
+
+        self.worker(job, on_done=done,
+                    on_fail=lambda e: (self.btn_adb_restart.setEnabled(True),
+                                       self.adb_diag_view.setPlainText(f"重启失败：{e}")))

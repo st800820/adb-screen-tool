@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""发布 ADB Screen Tool v1.21.0 到 GitHub（走 REST API，绕开 git 传输层被代理阻断的问题）。
+"""发布 ADB Screen Tool v1.22.0 到 GitHub（走 REST API，绕开 git 传输层被代理阻断的问题）。
 
-上一 GitHub Release 为 v1.20.0；本版为债务清理与稳定性版：ControlPage.__init__ 拆分、except 审计进 CI、
-同设备 scrcpy 会话互斥与精确清理、硬解实跑探测、adb pair 校验与 CLI、真投屏 0 帧解码修复。
+上一 GitHub Release 为 v1.21.0；本版为交付可信度与高频运维补齐：README 14 页脱敏图解、
+文档同步、固件备份分区勾选/控制台/进度、清除加速、扫描增强、ADB 5037 端口诊断、自动重连心跳。
 
 流程：
   1. 从 stdin 管道读 github.com 的 PAT（只在内存中出现，不落盘、不入 argv）
@@ -26,7 +26,7 @@ import urllib.request
 
 OWNER = "st800820"
 REPO = "adb-screen-tool"
-TAG = "v1.21.0"
+TAG = "v1.22.0"
 API = f"https://api.github.com/repos/{OWNER}/{REPO}"
 UPLOAD = f"https://uploads.github.com/repos/{OWNER}/{REPO}/releases"
 
@@ -36,7 +36,7 @@ PROJECT = os.environ.get(
     "PUBLISH_PROJECT",
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 EXE = os.environ.get("PUBLISH_EXE",
-                     os.path.join(PROJECT, "output", "ADB_Screen_Tool_v1.21.0.exe"))
+                     os.path.join(PROJECT, "output", "ADB_Screen_Tool_v1.22.0.exe"))
 ASSET_NAME = "ADB_Screen_Tool.exe"
 API_TIMEOUT = 600        # 普通 API 调用
 UPLOAD_TIMEOUT = 1200    # exe 资产上传：v1.19.0 实测 58MB 经代理 238s，留 5 倍余量
@@ -57,8 +57,18 @@ def _pkg_files():
     return out
 
 
+def _demo_shots():
+    """v1.22 起纳入脱敏演示截图（RFC 5737 虚构数据，不含任何真实设备标识）。"""
+    out = []
+    for fn in sorted(os.listdir(os.path.join(PROJECT, "assets", "screenshots"))):
+        if fn.endswith(".png") and fn[:2].isdigit():
+            rel = f"assets/screenshots/{fn}"
+            out.append((rel, rel, "100644"))
+    return out
+
+
 # (本地相对路径, 远端相对路径, 模式)。
-# 注意：v1.15.0 已移除含真实设备/网络标识的 README 截图，绝不重新上传 assets/screenshots；
+# 注意：v1.15.0 移除含真实标识的旧截图；v1.22 起纳入 render_demo_shots.py 生成的脱敏图解。
 # assets/ffmpeg.exe（78MB）与 SESSION_LOG.md 也不纳入公开仓库。
 FILES = [
     ("README.md", "README.md", "100644"),
@@ -82,6 +92,8 @@ FILES = [
     ("src/scrcpy_session.py", "src/scrcpy_session.py", "100644"),
     ("src/hwdec.py", "src/hwdec.py", "100644"),
     ("src/tool_log.py", "src/tool_log.py", "100644"),
+    ("src/clean_boost.py", "src/clean_boost.py", "100644"),
+    ("src/adb_service.py", "src/adb_service.py", "100644"),
     ("tests/test_adb_core.py", "tests/test_adb_core.py", "100644"),
     ("tests/test_app_detail_parse.py", "tests/test_app_detail_parse.py", "100644"),
     ("tests/test_app_filter.py", "tests/test_app_filter.py", "100644"),
@@ -100,6 +112,8 @@ FILES = [
     ("tests/test_adb_pair.py", "tests/test_adb_pair.py", "100644"),
     ("tests/test_strict_mp4.py", "tests/test_strict_mp4.py", "100644"),
     ("tests/test_system_tools_parse.py", "tests/test_system_tools_parse.py", "100644"),
+    ("tests/test_clean_boost.py", "tests/test_clean_boost.py", "100644"),
+    ("tests/test_adb_service.py", "tests/test_adb_service.py", "100644"),
     ("docs/03_UI设计说明.md", "docs/03_UI设计说明.md", "100644"),
     ("docs/quality-roadmap.md", "docs/quality-roadmap.md", "100644"),
     ("docs/scrcpy集成方案.md", "docs/scrcpy集成方案.md", "100644"),
@@ -127,13 +141,17 @@ FILES = [
      "docs/20261225_v1.20.0_体验与工程化验收报告.md", "100644"),
     ("docs/20261231_v1.21.0_验收报告.md",
      "docs/20261231_v1.21.0_验收报告.md", "100644"),
+    ("docs/20261231_v1.22.0_验收报告.md",
+     "docs/20261231_v1.22.0_验收报告.md", "100644"),
     ("assets/app.ico", "assets/app.ico", "100644"),
     ("assets/app-logo.png", "assets/app-logo.png", "100644"),
     ("assets/app-logo-full.png", "assets/app-logo-full.png", "100644"),
     ("assets/app-wordmark.png", "assets/app-wordmark.png", "100644"),
     ("assets/scrcpy-server.jar", "assets/scrcpy-server.jar", "100644"),
     ("assets/make_icon.py", "assets/make_icon.py", "100755"),
+    *_demo_shots(),
     ("tools/ci_check.py", "tools/ci_check.py", "100755"),
+    ("tools/render_demo_shots.py", "tools/render_demo_shots.py", "100755"),
     ("tools/except_audit.py", "tools/except_audit.py", "100755"),
     ("tools/publish_release.py", "tools/publish_release.py", "100755"),
     ("tools/render_shots.py", "tools/render_shots.py", "100755"),
@@ -141,46 +159,38 @@ FILES = [
 DELETES = ()
 
 COMMIT_MESSAGE = (
-    "feat(v1.21.0): ControlPage.__init__ 拆分 + except 审计进 CI；同设备 scrcpy 会话互斥；"
-    "硬解实跑探测与真投屏硬解；adb pair 校验与 CLI；真投屏 0 帧解码修复"
+    "feat(v1.22.0): README 14 页脱敏图解与文档同步；固件备份分区勾选/控制台/进度；"
+    "清除加速；扫描增强；ADB 5037 端口诊断；30s 心跳与自动重连一次"
 )
 
-RELEASE_BODY = """## v1.21.0
+RELEASE_BODY = """## v1.22.0
 
-**债务清理与稳定性**：`ControlPage.__init__` 拆分、历史 except 全量治理并进 CI 审计、同设备 scrcpy 会话互斥与精确清理、硬解实跑探测、adb pair 校验与 CLI，另修复真投屏 0 帧解码与 GBK 自检崩溃。单文件、免安装、内置 adb 与 ffmpeg，约 55.7 MB。（上一 GitHub Release 为 v1.20.0。）
+**交付可信度（A）+ 高频运维补齐（B）**：补齐 README 14 页脱敏界面图解、同步滞后文档与风险台账；新增固件备份分区勾选与实时控制台、清除加速、扫描增强、ADB 5037 端口诊断、断线自动重连心跳。单文件、免安装、内置 adb 与 ffmpeg，约 55.8 MB。（上一 GitHub Release 为 v1.21.0。）
 
-### 一、历史债务清理
+### 一、交付可信度
 
-- `ControlPage.__init__`（457 行）按职责拆为 5 个构建方法，单方法均 <60 行；`control.py` 导出与旧导入路径保持兼容。
-- 新增 `src/tool_log.py` 与 `tools/except_audit.py`：231 处 `except Exception` / 裸 `except` 中静默吞错全部改为记录诊断日志或收窄异常；CI 与 `tools/ci_check.py` 增加异常治理审计步骤，`tests/test_except_governance.py` 锁定违规 0。
+- README、HANDOFF、RISKS、`docs/03_UI设计说明.md` 同步到当前版本；修正 8 条滞后风险状态并新增 R-99~R-109。
+- 新增 `tools/render_demo_shots.py`：用 RFC 5737 文档保留地址（`192.0.2.10`）、虚构设备名与虚构保存目录生成 14 页脱敏演示截图并逐页配解说，不含真实 IP / 序列号 / MAC / 个人目录；源码中 3 处真实 IP 占位一并改为文档地址；旧含真实标识截图归档。
+- `adb pair` 在 Z93A / Android 11 定制 TV ROM 上穷尽实测（无线调试开关不可写、无 mDNS 配对服务、无开发者选项入口、未 root），正向配对受限如实记录，不伪造通过；输入校验、CLI 与真机负例 3/3 通过。
 
-### 二、同设备 scrcpy 会话互斥与精确清理
+### 二、高频运维补齐
 
-- 真机证实 scrcpy 2.4 服务端不允许同设备并发两个实例（第二个必然握手超时），故改为显式互斥 + 明确提示，而不是无意义回退 `screenrecord`。
-- 新增 `src/scrcpy_session.py`：按设备串行推 jar 且远端同大小跳过、启动命令带 `exec`（adb shell 断开即终止 server）、停止时按 `pkill -f '[s]cid=<hex>'` 精确清理（括号正则避免匹配自身 sh -c 而漏杀，也不误杀其它设备会话）。
-- 正在录制/真投屏/触控镜像时再次启动，会直接提示「已有录制/真投屏/触控镜像会话运行中，请先停止后再启动」；释放后可立即再启动。
+- **固件备份**：分区表加勾选列（默认勾选 ≤64MB 小分区），多选依次 `dd → pull → SHA256 → .img.sha256`，生成 `manifest_<时间戳>.json`；黑底实时控制台 + 进度条（`_BackupRelay` 信号回 UI 线程），右侧卡内部滚动避免 690 高窗口裁切。
+- **清除加速**：`src/clean_boost.py` + 系统工具集第 5 卡；范围逐项列明，默认仅 `pm trim-caches` 与本工具临时文件，高影响项（应用外部缓存 / 停止后台应用 / 清空 logcat）须主动勾选并二次确认；包名白名单防注入、跳过前台、单项失败不中断。
+- **扫描增强**：本机网卡下拉自动填前缀、超时 0.1~3.0 s、并发 8~256、扫描历史最近 8 次可回填。
+- **ADB 服务诊断**：`src/adb_service.py` 解析 5037 监听 PID 与进程名，设置页提供「诊断 5037 端口」「重启 ADB 服务」（二次确认，不自动结束第三方进程）。
+- **自动重连心跳**：`AdbClient.is_online` + 30 s 心跳，离线自动尝试重连一次，手动断开/渲染模式/关闭开关时不触发；设置页可配置 `auto_reconnect`。
 
-### 三、硬解实跑探测与真投屏
+### 三、验证
 
-- 新增 `src/hwdec.py`：内置 2 帧 H.264 样本**实跑解码**并校验 rgb24 输出字节数（`-hwaccels` 只列编译支持，例如本机 qsv 实跑失败被正确排除）；按 d3d11va → dxva2 → qsv → cuda → none 排序、缓存结果、始终保留软解兜底。
-- 真投屏支持 `hwaccel` 参数与初始化失败自动回退软解；GUI 新增「硬解加速」复选框与 `mirror_hwaccel` 配置；新增 CLI `--hwdec-test` 便于打包后验证。
-- **修复 0 帧解码**：按 NAL 分包实时喂 `pipe:0` 时，输入侧 `-fflags nobuffer` 会让 h264 `extract_extradata` 吞掉首个 IDR，导致 `0 frames successfully decoded`（本地复现 + 真机确认）；移除后软解与 d3d11va 均稳定出帧。
+- 单元测试 **132/132**（+9），ruff 0 错误，`tools/except_audit.py` 违规 0，`tools/ci_check.py` 全过（compileall + lint + 审计 + 单测 + 亮暗 28 张渲染）。
+- 113 真机（Z93A / Android 11）专项探针 **9/9**、端到端 `temp/v119_tv_test.py` **44/44**；清除加速默认安全项真机 2/2、5037 端口归属 `adb.exe` 实测通过。
+- exe 冒烟：`--ffmpeg-test`、`--hwdec-test`、`--pair`（负例 rc=1）、`--render` 亮暗各 14 张、`--check 192.168.76.113:5555 --with-record`（截屏 1,216,429 B；screenrecord 2 帧 / 5.1 s；全部通过）、`--scrcpy-test 6 mp4` 全过。
 
-### 四、adb pair 与自检修复
+### 四、已知限制
 
-- `AdbClient.pair` 校验 `IP:端口` 与 6 位数字配对码、判定成功/失败并给出中文提示；新增无 GUI 入口 `--pair <ip:port> <6位配对码>`。
-- 窗口版 exe 在 GBK 控制台自检输出警告符号会触发 `UnicodeEncodeError`；改为 `[!]` 并安全降级，`.72` `--check --with-record` 全过。
-
-### 五、验证
-
-- 单元测试 **123/123**（+19），ruff 0 错误，`tools/except_audit.py` 违规 0，`tools/ci_check.py` 全过（compileall + lint + 审计 + 单测 + 亮暗 28 张渲染）。
-- 真机专项 `temp/v121_device_probe.py` **12/12**（会话互斥、无残留、硬解出帧、CLI pair 负例）；端到端 `temp/v119_tv_test.py` **41/44**（3 项为 `.72` 宝风电视 `com.bestv.ott` 无法被 monkey 拉起，属设备差异非代码回归）。
-- exe 冒烟：`--ffmpeg-test`、`--hwdec-test`（可用 `d3d11va/dxva2/cuda/none`）、`--pair`、`--render` 亮暗各 14 张、`--check --with-record`（截屏 + 录屏）、`--scrcpy-test 6 mp4`（6.00 s / 85 帧 / 14.1 fps）全过。
-
-### 六、已知限制
-
-- 设备端 scrcpy 2.4 不支持同设备并发会话，本版以显式互斥替代；如需同时录制+投屏需后续改为单会话多路复用。
-- `adb pair` 正向配对未在真机实测（在线设备未开启「使用配对码配对设备」），仅完成校验与真实 adb 错误响应验证。
+- 固件备份的 dd 真机验证需 root 设备；113 与 USB 小米未 root，root 主力机 `.145` 当前离线，勾选/多选/控制台/进度/manifest 已由单测与 UI 冒烟覆盖。
+- `adb pair` 正向配对需 Android 11+ 且开启「使用配对码配对设备」的设备复验。
 
 > 本软件仅用于自有设备的运维与调试；使用者需自行确保操作符合所在组织的合规要求。
 """

@@ -24,7 +24,7 @@ OPS = (
 
 
 def safe_serial(serial):
-    """serial → 可用作文件名的片段（192.168.76.74:5555 → 192.168.76.74_5555）。"""
+    """serial → 可用作文件名的片段（192.0.2.10:5555 → 192.0.2.10_5555）。"""
     s = _SAFE_RE.sub("_", str(serial or "").strip()).strip("_")
     return s or "device"
 

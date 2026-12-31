@@ -2,12 +2,13 @@
 """局域网扫描页。"""
 
 from tool_log import log_warn
+import datetime
 import socket
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QWidget, QLabel, QPushButton, QSpinBox, QHBoxLayout, QTableWidget, QTableWidgetItem,
-    QHeaderView, QMessageBox, QProgressBar,
+    QWidget, QLabel, QPushButton, QSpinBox, QDoubleSpinBox, QComboBox, QHBoxLayout,
+    QTableWidget, QTableWidgetItem, QHeaderView, QMessageBox, QProgressBar,
 )
 
 from ..core.constants import DEFAULT_IP_PREFIX
@@ -60,6 +61,44 @@ class ScanPage(BasePage):
         bar.addStretch(1)
         root.addLayout(bar)
 
+        # ---- 增强控制条：网卡 / 超时 / 并发 / 扫描历史 ----
+        opt = QHBoxLayout()
+        opt.setSpacing(8)
+        opt.addWidget(self._label("本机网卡"))
+        self.nic_combo = QComboBox()
+        self.nic_combo.setObjectName("FieldInput")
+        self._fill_nics()
+        self.nic_combo.currentIndexChanged.connect(self._on_nic_changed)
+        opt.addWidget(self.nic_combo, 1)
+
+        opt.addWidget(self._label("超时(s)"))
+        self.timeout_spin = QDoubleSpinBox()
+        self.timeout_spin.setRange(0.1, 3.0)
+        self.timeout_spin.setSingleStep(0.1)
+        self.timeout_spin.setDecimals(1)
+        self.timeout_spin.setValue(float(self.main.cfg["scan_timeout"]))
+        self.timeout_spin.setFixedWidth(70)
+        self.timeout_spin.setObjectName("FieldInput")
+        opt.addWidget(self.timeout_spin)
+
+        opt.addWidget(self._label("并发"))
+        self.workers_spin = QSpinBox()
+        self.workers_spin.setRange(8, 256)
+        self.workers_spin.setSingleStep(8)
+        self.workers_spin.setValue(int(self.main.cfg["scan_workers"]))
+        self.workers_spin.setFixedWidth(70)
+        self.workers_spin.setObjectName("FieldInput")
+        opt.addWidget(self.workers_spin)
+
+        opt.addWidget(self._label("扫描历史"))
+        self.history_combo = QComboBox()
+        self.history_combo.setObjectName("FieldInput")
+        self.history_combo.setMinimumWidth(160)
+        self.history_combo.currentIndexChanged.connect(self._on_history_selected)
+        opt.addWidget(self.history_combo, 1)
+        self._fill_history()
+        root.addLayout(opt)
+
         self.status_lbl = QLabel("就绪。扫描将探测所填网段内所有主机的指定 TCP 端口。")
         self.status_lbl.setObjectName("Hint")
         root.addWidget(self.status_lbl)
@@ -104,6 +143,95 @@ class ScanPage(BasePage):
         self._running = False
         self._row_buttons = {}      # 行号 -> (按钮, 目标 serial)
 
+    @staticmethod
+    def _label(text):
+        lab = QLabel(text)
+        lab.setObjectName("FieldLabel")
+        return lab
+
+    @staticmethod
+    def _local_interfaces():
+        """枚举本机 IPv4 地址（含默认路由网卡），返回去重后的 (显示名, 三段前缀)。"""
+        found = []
+
+        def add(ip):
+            parts = ip.split(".")
+            if len(parts) != 4 or parts[0] == "127" or parts[0] == "0":
+                return
+            prefix = ".".join(parts[:3])
+            if prefix not in [p for _, p in found]:
+                found.append((ip, prefix))
+
+        # 默认出网网卡（UDP connect 不实际发包，仅由系统选路）
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect(("8.8.8.8", 53))
+            add(s.getsockname()[0])
+        except Exception as exc:  # noqa: BLE001
+            log_warn("pages.scan", exc)
+        finally:
+            try:
+                s.close()
+            except Exception as exc:  # noqa: BLE001
+                log_warn("pages.scan", exc)
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                add(info[4][0])
+        except Exception as exc:  # noqa: BLE001
+            log_warn("pages.scan", exc)
+        return found
+
+    def _fill_nics(self):
+        self.nic_combo.blockSignals(True)
+        self.nic_combo.clear()
+        self.nic_combo.addItem("不自动切换（按当前输入）", "")
+        for ip, prefix in self._local_interfaces():
+            self.nic_combo.addItem(f"{ip} → {prefix}.x", prefix)
+        self.nic_combo.blockSignals(False)
+
+    def _on_nic_changed(self, idx):
+        if idx <= 0:
+            return
+        prefix = self.nic_combo.itemData(idx)
+        if prefix:
+            self.prefix_edit.set_value(prefix)
+            self.status_lbl.setText(f"已按网卡填入网段前缀 {prefix}.x，可继续修改第三段。")
+
+    def _fill_history(self):
+        items = self.main.cfg["scan_history"] or []
+        self.history_combo.blockSignals(True)
+        self.history_combo.clear()
+        self.history_combo.addItem("（无历史）", "")
+        for h in items[:8]:
+            label = f"{h['prefix']}.x :{h['port']} · {h['hits']} 台 · {h['time']}"
+            self.history_combo.addItem(label, f"{h['prefix']}|{h['port']}")
+        self.history_combo.blockSignals(False)
+
+    def _on_history_selected(self, idx):
+        if idx <= 0:
+            return
+        val = self.history_combo.itemData(idx) or ""
+        prefix, _, port = val.partition("|")
+        if prefix:
+            self.prefix_edit.set_value(prefix)
+        if port.isdigit():
+            self.port_spin.setValue(int(port))
+        self.status_lbl.setText(f"已回填扫描历史 {prefix}.x :{port}，点「开始扫描」执行。")
+
+    def _record_history(self, prefix, port, hits):
+        items = list(self.main.cfg["scan_history"] or [])
+        entry = {"prefix": prefix, "port": int(port), "hits": int(hits),
+                 "time": datetime.datetime.now().strftime("%m-%d %H:%M")}
+        items = [x for x in items
+                 if not (x.get("prefix") == prefix and x.get("port") == int(port))]
+        items.insert(0, entry)
+        self.main.cfg["scan_history"] = items[:8]
+        try:
+            self.main.cfg.save()
+        except Exception as exc:  # noqa: BLE001
+            log_warn("pages.scan", exc)
+        self._fill_history()
+
     def _default_prefix(self):
         """默认网段前缀：只预填前两段，第三段留空由用户填写。"""
         ip = self.main.ip_input.value()
@@ -131,13 +259,20 @@ class ScanPage(BasePage):
         self.table.setRowCount(0)
         self.results = []
 
+        timeout = float(self.timeout_spin.value())
+        workers = int(self.workers_spin.value())
+        self.main.cfg["scan_timeout"] = timeout
+        self.main.cfg["scan_workers"] = workers
+
         def job():
             from concurrent.futures import ThreadPoolExecutor
             hosts = [f"{prefix}.{i}" for i in range(1, 255)]
 
             def probe(host):
+                if not self._running:
+                    return None
                 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                s.settimeout(0.4)
+                s.settimeout(timeout)
                 try:
                     s.connect((host, port))
                     return host
@@ -147,7 +282,7 @@ class ScanPage(BasePage):
                 finally:
                     s.close()
 
-            with ThreadPoolExecutor(max_workers=64) as pool:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
                 hits = [h for h in pool.map(probe, hosts) if h]
             return hits
 
@@ -157,10 +292,12 @@ class ScanPage(BasePage):
             self.btn_stop.setEnabled(False)
             self.progress.setVisible(False)
             if not hits:
+                self._record_history(prefix, port, 0)
                 self.status_lbl.setText(f"扫描完成：{prefix}.0/24 未发现开放的 {port} 端口。")
                 self.main.banner.show_msg(
                     f"扫描 {prefix}.0/24 未发现开放的 {port} 端口", "err", 8000)
                 return
+            self._record_history(prefix, port, len(hits))
             self.status_lbl.setText(
                 f"扫描完成：发现 {len(hits)} 个开放 {port} 端口的主机，正在读取设备信息…")
             self._probe_devices(hits)

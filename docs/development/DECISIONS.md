@@ -1198,3 +1198,13 @@ v1.18.1 / v1.18.2 / v1.18.3 / v1.19.0 均未推送（无 GitHub 凭据），`too
 5. **`adb pair` 流程闭环**：地址/6 位码校验 + CLI 入口；正向配对需设备开启无线调试，本轮仅完成输入校验与真实 adb 错误响应验证，不伪造通过。
 6. **验证**：单测 123/123、ruff 0 错、except 审计 0 违规、28 张渲染、真机专项 12/12、exe `--ffmpeg-test / --hwdec-test / --pair / --render / --check --with-record / --scrcpy-test 6 mp4` 全过；产物 `output/ADB_Screen_Tool_v1.21.0.exe` 58,471,200 B / SHA-256 `2795977688F4906D6C16A5BD145954B95E6C34BB22F3723121385E115EDFB658`。
 7. **发布与 CI**：沿用既有 classic PAT 一次发布（提交 `da6a4ab5`，109 文件：复用 58、新上传 51；Release 504793277 / 资产 digest `sha256:27959776…EDFB658` 与本地一致）；CI run 52883801172 success（含 except 审计、123 单测、28 渲染、打包与 `--ffmpeg-test`），main+tag 同 sha 只跑 1 套。推送前用 `temp/v121_ci/simrepo` 按远端路径模拟检出跑全量检查。
+
+## D-083　v1.22.0 交付可信度（A）与高频运维补齐（B，2026-12-31）
+
+1. **公开图解必须脱敏且可复现**：`tools/render_demo_shots.py` 重定向 `Config._pick_path` 到 RFC 5737 演示配置（`192.0.2.10`、`D:/Demo/ADB`），绝不读取真实 `config.json`；源码中的真实网络地址占位一并改为文档地址；旧含真实标识截图归档不删。
+2. **`adb pair` 正向实测的边界**：113（Z93A / Android 11 定制 TV ROM）`adb_wifi_enabled=0` 且 `settings put` 不生效、无 mDNS 配对服务、无开发者选项入口、未 root——正向配对在该 ROM 不可实测，记录限制而不伪造通过；后续需真实开启无线调试配对的设备复验。
+3. **固件备份交互**：分区表加勾选列（默认勾选 ≤64MB，避免误选 system/data）、多选顺序执行 `dd → pull → SHA256 → .img.sha256`，生成 `manifest_<时间戳>.json`；用 `_BackupRelay` 信号把 Worker 线程日志/进度排队到 UI 线程，右侧卡改内部滚动区解决 690 高窗口裁切。
+4. **清除加速安全边界**：`src/clean_boost.py` 默认仅 `trim_caches` 与 `tool_tmp`；`sdcard_caches`/`background_apps`/`logcat_clear` 须主动勾选 + 二次确认，跳过前台应用并用 `PKG_RE` 防注入；单项失败不中断其余项；不使用会卡死老设备 logd 的 `logcat -c`（除非显式勾选且 8 s 超时）。
+5. **ADB 服务诊断不自动杀第三方进程**：`netstat -ano -p tcp` → `tasklist` 定位 5037 监听 PID 与进程名，仅报告并建议；「重启 ADB 服务」须二次确认。
+6. **心跳自动重连一次**：`AdbClient.is_online` 5 s 超时；30 s 心跳，离线自动尝试重连一次后停止（避免后台反复重试），手动断开/渲染模式/关闭 `auto_reconnect` 时不触发，恢复在线后重置计数。
+7. **验证**：132/132 单测、ruff 0 错、except 审计 0 违规、28 张渲染；113 真机专项 9/9、端到端 44/44；exe `output/ADB_Screen_Tool_v1.22.0.exe`（55.8 MB）全项冒烟通过。**限制**：113 与 USB 小米未 root，dd 真机备份待 root 设备复验。

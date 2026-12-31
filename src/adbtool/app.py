@@ -92,6 +92,13 @@ class MainWindow(QMainWindow):
         self._history = []
         self._conn_state = "idle"      # idle / ok / err
         self.float_perf_win = None     # 性能悬浮小窗（FloatPerfWindow）
+        self._manual_disconnect = False
+        self._reconnect_attempts = 0
+        self._reconnecting = False
+        self._heartbeat = QTimer(self)
+        self._heartbeat.setInterval(30000)
+        self._heartbeat.timeout.connect(self._heartbeat_check)
+        self._heartbeat.start()
 
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
         self.resize(1320, 840)
@@ -441,6 +448,8 @@ class MainWindow(QMainWindow):
                 self.connected = True
                 self.serial = target
                 self.adb.serial = target
+                self._manual_disconnect = False
+                self._reconnect_attempts = 0
                 self.btn_disconnect.setEnabled(True)
                 self._conn_state = "ok"
                 self._apply_conn_style()
@@ -482,6 +491,8 @@ class MainWindow(QMainWindow):
     def disconnect_device(self):
         if not self.serial:
             return
+        self._manual_disconnect = True
+        self._reconnect_attempts = 0
         self.adb.disconnect(self.serial)
         self.connected = False
         self.btn_disconnect.setEnabled(False)
@@ -526,6 +537,59 @@ class MainWindow(QMainWindow):
         w.signals.done.connect(done)
         QThreadPool.globalInstance().start(w)
 
+    def _heartbeat_check(self):
+        """30 秒心跳：设备离线时自动尝试重连一次，不打断手动断开与渲染模式。"""
+        if (not self.connected or not self.serial or self._manual_disconnect
+                or self._reconnecting or self._reconnect_attempts >= 1
+                or not self.cfg["auto_reconnect"]
+                or "--render" in sys.argv or "--check" in sys.argv):
+            return
+        self._reconnecting = True
+        serial = self.serial
+        adb = self.adb
+
+        def job():
+            online = adb.is_online(serial)
+            if online:
+                return True, "online"
+            if ":" in serial:
+                host, _, port = serial.partition(":")
+                try:
+                    ok, msg, target = adb.connect(host, int(port or 5555))
+                    return bool(ok and adb.get_state(target) == "device"), msg
+                except Exception as exc:  # noqa: BLE001
+                    log_warn("adbtool.app", exc)
+                    return False, str(exc)
+            # USB 序列号：不主动 connect，仅看 adb devices 是否重新出现
+            devs = dict(adb.devices())
+            return devs.get(serial) == "device", "USB 设备未在线"
+
+        def done(res):
+            self._reconnecting = False
+            online, msg = res
+            if online:
+                self._reconnect_attempts = 0
+                if self._conn_state != "ok":
+                    self._conn_state = "ok"
+                    self._apply_conn_style()
+                    self.banner.show_msg(f"设备 {serial} 已自动恢复连接", "ok", 5000)
+                return
+            self._reconnect_attempts += 1
+            self._conn_state = "err"
+            self._apply_conn_style()
+            self.banner.show_msg(
+                f"设备 {serial} 离线，自动重连一次未成功（{str(msg)[:80]}）；"
+                "请检查设备与网络后手动重连。", "err", 8000)
+
+        w = Worker(job)
+        _keep(self, w)
+        w.signals.done.connect(done)
+        w.signals.fail.connect(lambda e: (
+            setattr(self, "_reconnecting", False),
+            setattr(self, "_reconnect_attempts", 1),
+            self.banner.show_msg(f"心跳检测异常：{e}", "err", 6000)))
+        QThreadPool.globalInstance().start(w)
+
     def open_device_picker(self):
         """卡片式设备列表弹窗，选定后走统一激活流程。"""
         dlg = DeviceListDialog(self.adb, self.serial if self.connected else "", self,
@@ -545,6 +609,8 @@ class MainWindow(QMainWindow):
         self.connected = True
         self.serial = serial
         self.adb.serial = serial
+        self._manual_disconnect = False
+        self._reconnect_attempts = 0
         self.btn_disconnect.setEnabled(True)
         self._conn_state = "ok"
         self._apply_conn_style()
@@ -712,6 +778,8 @@ class MainWindow(QMainWindow):
         self.connected = True
         self.serial = serial
         self.adb.serial = serial
+        self._manual_disconnect = False
+        self._reconnect_attempts = 0
         self.btn_disconnect.setEnabled(True)
         self._conn_state = "ok"
         self._apply_conn_style()
