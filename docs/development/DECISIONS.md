@@ -1208,3 +1208,4 @@ v1.18.1 / v1.18.2 / v1.18.3 / v1.19.0 均未推送（无 GitHub 凭据），`too
 5. **ADB 服务诊断不自动杀第三方进程**：`netstat -ano -p tcp` → `tasklist` 定位 5037 监听 PID 与进程名，仅报告并建议；「重启 ADB 服务」须二次确认。
 6. **心跳自动重连一次**：`AdbClient.is_online` 5 s 超时；30 s 心跳，离线自动尝试重连一次后停止（避免后台反复重试），手动断开/渲染模式/关闭 `auto_reconnect` 时不触发，恢复在线后重置计数。
 7. **验证**：132/132 单测、ruff 0 错、except 审计 0 违规、28 张渲染；113 真机专项 9/9、端到端 44/44；exe `output/ADB_Screen_Tool_v1.22.0.exe`（55.8 MB）全项冒烟通过。**限制**：113 与 USB 小米未 root，dd 真机备份待 root 设备复验。
+8. **发布与 CI**：沿用既有 classic PAT 通过 stdin 管道注入一次发布（功能提交 `18f08281`，129 文件：复用 92、新上传 37；Release 504889834 / 资产 digest `sha256:5db901f5…48d76` 与本地一致）；CI run 52898820621 success（含 except 审计、132 单测、28 渲染、打包与 `--ffmpeg-test`），main+tag 同 sha 只跑 1 套。推送前用 `temp/v122_ci/simrepo` 按远端路径模拟检出跑全量检查。
