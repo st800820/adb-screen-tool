@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
 )
 
+from .core import device_history
 from .core.adb import AdbClient, Worker, _keep
 from .core.config import Config
 from .core.constants import APP_AUTHOR, APP_NAME, APP_REPO, APP_VERSION, DEFAULT_IP_PREFIX
@@ -800,14 +801,9 @@ class MainWindow(QMainWindow):
         """记录最近连接设备，供启动选择框展示。"""
         if not serial:
             return
-        items = [x for x in (self.cfg["known_devices"] or [])
-                 if isinstance(x, dict) and x.get("serial") != serial]
-        items.insert(0, {
-            "serial": serial,
-            "name": sanitize_filename(name or serial),
-            "last": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
-        })
-        self.cfg["known_devices"] = items[:10]
+        self.cfg["known_devices"] = device_history.upsert(
+            self.cfg["known_devices"] or [], serial,
+            name=sanitize_filename(name or serial))
 
     def _fetch_mac(self):
         """连接后读取网卡 MAC：先试常见接口，再退回 ip addr 的 link/ether。"""

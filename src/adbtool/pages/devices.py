@@ -7,8 +7,10 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QWidget, QLabel, QPushButton, QLineEdit, QVBoxLayout, QHBoxLayout, QGridLayout,
     QTableWidget, QTableWidgetItem, QHeaderView, QFrame, QDialog, QFormLayout,
+    QInputDialog,
 )
 
+from ..core import device_history
 from ..core.adb import Worker, _keep
 from ..core.metrics import sample_device_metrics
 from ..core.utils import local_ip_prefix, scan_subnet
@@ -212,11 +214,9 @@ class DevicePickerDialog(QDialog):
         btns.addWidget(enter)
         root.addLayout(btns)
 
-        known = self.main.cfg["known_devices"] or []
-        for item in known:
-            if isinstance(item, dict) and item.get("serial"):
-                self._add_row(item.get("name") or item["serial"],
-                              item["serial"], "已断开", item["serial"])
+        for item in device_history.sort_items(self.main.cfg["known_devices"] or []):
+            self._add_row(device_history.labeled_name(item),
+                          item["serial"], "已断开", item["serial"])
         self.start_scan()
 
     def _add_row(self, name, address, state, serial):
@@ -506,12 +506,13 @@ class DevicesPage(BasePage):
         row.setSpacing(12)
 
         known = Card("最近连接")
-        self.known_table = QTableWidget(0, 3)
-        self.known_table.setHorizontalHeaderLabels(["设备", "最近连接", "状态"])
+        self.known_table = QTableWidget(0, 4)
+        self.known_table.setHorizontalHeaderLabels(["设备", "别名", "最近连接", "状态"])
         self.known_table.horizontalHeader().setHighlightSections(False)
         self.known_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.known_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.known_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         self.known_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.known_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeToContents)
         self.known_table.verticalHeader().setVisible(False)
         self.known_table.verticalHeader().setDefaultSectionSize(30)
         self.known_table.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -523,10 +524,18 @@ class DevicesPage(BasePage):
         self.btn_know_conn = QPushButton("连接所选")
         self.btn_know_conn.setObjectName("PrimaryButton")
         self.btn_know_conn.clicked.connect(self.connect_known)
+        self.btn_know_alias = QPushButton("设别名")
+        self.btn_know_alias.setObjectName("GhostButton")
+        self.btn_know_alias.clicked.connect(self.set_known_alias)
+        self.btn_know_fav = QPushButton("收藏")
+        self.btn_know_fav.setObjectName("GhostButton")
+        self.btn_know_fav.clicked.connect(self.toggle_known_favorite)
         self.btn_know_del = QPushButton("移除记录")
         self.btn_know_del.setObjectName("GhostButton")
         self.btn_know_del.clicked.connect(self.remove_known)
         krow.addWidget(self.btn_know_conn)
+        krow.addWidget(self.btn_know_alias)
+        krow.addWidget(self.btn_know_fav)
         krow.addWidget(self.btn_know_del)
         krow.addStretch(1)
         known.add_layout(krow)
@@ -662,20 +671,22 @@ class DevicesPage(BasePage):
         BatchOpsDialog(self.main, parent=self).exec()
 
     def refresh_known(self):
-        items = self.main.cfg["known_devices"] or []
+        items = device_history.sort_items(self.main.cfg["known_devices"] or [])
         online = {s for s, st in self._devices if st == "device"}
         self.known_table.setRowCount(len(items))
         for i, it in enumerate(items):
-            serial = str(it.get("serial", ""))
-            self.known_table.setItem(i, 0, QTableWidgetItem(serial))
-            self.known_table.setItem(i, 1, QTableWidgetItem(str(it.get("last", ""))))
-            self.known_table.setItem(i, 2, QTableWidgetItem(
+            serial = it["serial"]
+            self.known_table.setItem(i, 0, QTableWidgetItem(
+                ("★ " if it["favorite"] else "") + serial))
+            self.known_table.setItem(i, 1, QTableWidgetItem(it["alias"]))
+            self.known_table.setItem(i, 2, QTableWidgetItem(it["last"]))
+            self.known_table.setItem(i, 3, QTableWidgetItem(
                 "在线" if serial in online else "离线"))
         self.known_table.resizeRowsToContents()
 
     def _selected_known(self):
         row = self.known_table.currentRow()
-        items = self.main.cfg["known_devices"] or []
+        items = device_history.sort_items(self.main.cfg["known_devices"] or [])
         if 0 <= row < len(items):
             return items[row]
         return None
@@ -684,6 +695,33 @@ class DevicesPage(BasePage):
         it = self._selected_known()
         if it:
             self.activate(str(it.get("serial", "")))
+
+    def set_known_alias(self):
+        it = self._selected_known()
+        if not it:
+            return
+        alias, ok = QInputDialog.getText(
+            self, "设置设备别名", f"为 {it['serial']} 设置别名（留空清除）：",
+            text=it.get("alias", ""))
+        if not ok:
+            return
+        items = device_history.set_alias(
+            self.main.cfg["known_devices"] or [], it["serial"], alias)
+        self.main.cfg["known_devices"] = items
+        self.main.cfg.save()
+        self.refresh_known()
+
+    def toggle_known_favorite(self):
+        it = self._selected_known()
+        if not it:
+            return
+        items, fav = device_history.toggle_favorite(
+            self.main.cfg["known_devices"] or [], it["serial"])
+        self.main.cfg["known_devices"] = items
+        self.main.cfg.save()
+        self.refresh_known()
+        self.main.banner.show_msg(
+            f"已{'收藏' if fav else '取消收藏'} {device_history.display_name(it)}", "ok", 3000)
 
     def remove_known(self):
         it = self._selected_known()

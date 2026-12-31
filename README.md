@@ -13,7 +13,7 @@
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)]()
 [![Built with PySide6](https://img.shields.io/badge/UI-PySide6%20(Qt6)-41CD52.svg)]()
 [![ADB](https://img.shields.io/badge/adb-platform--tools%20bundled-3DDC84.svg)]()
-[![Version](https://img.shields.io/badge/version-v1.24.0-2563EB.svg)](releases)
+[![Version](https://img.shields.io/badge/version-v1.25.0-2563EB.svg)](releases)
 
 ---
 
@@ -27,7 +27,8 @@
 
 | 方式 | 说明 |
 |---|---|
-| [Releases v1.24.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.24.0) | `ADB_Screen_Tool.exe`（59,290,758 字节），**推荐（最新）**：**scrcpy server 2.4 → 5.2 灰度升级**——双版本共存、协议适配与 Android 6/11/14 真机灰度验证，`ADBTOOL_SCRCPY_VERSION=2.4` 可回退；本地副本 `output/ADB_Screen_Tool_v1.24.0.exe` |
+| [Releases v1.25.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.25.0) | `ADB_Screen_Tool.exe`（59,310,728 字节），**推荐（最新）**：**六项 P1 增强**——脚本变量/循环重试/文本不存在、批量卸载与批量 Shell、缓存分项与权限授予撤销、连接历史别名收藏、夜间回归自动化、CI 自动发布（免 PAT）；本地副本 `output/ADB_Screen_Tool_v1.25.0.exe` |
+| [Releases v1.24.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.24.0) | `ADB_Screen_Tool.exe`（59,290,758 字节）：**scrcpy server 2.4 → 5.2 灰度升级**——双版本共存、协议适配与 Android 6/11/14 真机灰度验证，`ADBTOOL_SCRCPY_VERSION=2.4` 可回退 |
 | [Releases v1.23.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.23.0) | `ADB_Screen_Tool.exe`（58,555,877 字节），**工程健康第二轮 + root 真机备份闭环**——长 `__init__` 拆分、统一危险操作确认与操作记录、`.72` root dd 备份 17/17 闭环 |
 | [Releases v1.22.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.22.0) | `ADB_Screen_Tool.exe`（58,495,629 字节），**交付可信度 + 高频运维补齐**——14 页脱敏图解、固件备份分区勾选/控制台/进度/manifest、清除加速、扫描增强、ADB 5037 端口诊断、自动重连心跳 |
 | [Releases v1.21.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.21.0) | `ADB_Screen_Tool.exe`（58,471,200 字节），**历史债务清理与稳定性**——except 治理审计进 CI、同设备 scrcpy 会话互斥与精确清理、硬解实跑探测与真投屏硬解/回退、`adb pair` 校验与 CLI、真投屏 0 帧解码与 GBK 自检崩溃修复 |
@@ -52,6 +53,7 @@
 | [Releases v1.0.0](https://github.com/st800820/adb-screen-tool/releases/tag/v1.0.0) | 首个公开版本（约 39 MB） |
 | 源码自行打包 | 见下方[从源码构建](#从源码构建) |
 
+> **v1.25.0 已发布**：**六项 P1 Backlog 全部落地**——脚本新增 `${var}` 变量/`setvar`/`loop` 循环重试与「文本不存在」条件；批量运维新增批量卸载与批量 Shell（白名单+高危拦截+二次确认）；应用详情新增缓存分项、仅清缓存与运行时权限授予/撤销；连接历史支持别名与收藏；`tools/nightly_regression.py` + `.github/workflows/nightly.yml` 实现夜间回归；`.github/workflows/release.yml` 用内置 `GITHUB_TOKEN` 实现 CI 自动发布（免 PAT）。单测 161/161（详见 `docs/20261231_v1.25.0_验收报告.md` 与 `docs/夜间回归与自动发布.md`）。
 > **v1.24.0 已发布**（Release 505085962，CI run 52929487716 success；`output/ADB_Screen_Tool_v1.24.0.exe`）：**scrcpy 内嵌 server 由 v2.4 灰度升级到 v5.2**——双版本 jar 随包共存（设备端独立路径互不覆盖，设置 `ADBTOOL_SCRCPY_VERSION=2.4` 即回退），新增 `src/scrcpy_protocol.py` 按版本分派握手头（12B/4B）、session 元数据与帧标志位；Android 6/11/14 多设备真机灰度验证，单测 143/143，`NOTICE` 补齐 scrcpy Apache-2.0 声明（详见 `docs/20261231_v1.24.0_验收报告.md`）。
 > **v1.23.0 已发布**（Release 504953025，CI run 52910357893 success）：**C 工程健康第二轮**——`RecordPage.__init__`（429 行）与 `DiagnosticsPage.__init__`（281 行）按职责拆分（渲染 0 像素差）、13 处散装危险确认收敛到统一 `danger_confirm` + 操作记录（设置页可查）、`adb.pull` 显式 serial 与批量推送暂存稳定性修复；`.72` root 真机固件备份 dd 全链路 **17/17** 闭环。单测 136/136（历史明细见 `HANDOFF.md`）。
 > **v1.22.0 已发布**（`output/ADB_Screen_Tool_v1.22.0.exe`，Release 504889834，CI run 52899706419 success）：**A 交付可信度**——14 页脱敏图解（RFC 5737 虚构演示数据）、滞后文档与风险台账同步；**B 高频运维补齐**——固件备份分区勾选 + 实时控制台与进度 + manifest、清除加速（范围列明/二次确认/结果汇总）、扫描增强（网卡/超时/并发/历史）、ADB 5037 端口诊断、30 s 心跳与断线自动重连一次。单测 132/132、113 真机端到端 44/44（历史明细见 `HANDOFF.md`）。
@@ -231,7 +233,7 @@ python -m venv .venv
 # 离屏渲染 14 页界面截图到 output/ui（加 --dark 出暗色）
 .venv/Scripts/python.exe src/adbtool.py --render output/ui --size 1080x690
 
-# 单元测试（143 项）
+# 单元测试（161 项）
 .venv/Scripts/python.exe -m unittest discover -s tests -v
 
 # 本地复现 CI（编译检查 + ruff + except 审计 + 单测 + 亮/暗 28 张渲染）
@@ -280,7 +282,7 @@ adb-screen-tool/
 ├─ src/batch_ops.py         批量运维原语：截屏 / 安装 APK / 推送文件 / 采集日志
 ├─ src/applabel.py          应用名称解析（纯 Python 解析 APK 的 AXML + resources.arsc）
 ├─ assets/screenshots/      README 用的 14 页脱敏演示截图（由 tools/render_demo_shots.py 生成）
-├─ tests/                   unittest 143 项（含 UI 冒烟、异常治理、会话互斥、硬解、配对校验、清除加速、ADB 服务诊断、确认治理、scrcpy 双协议）
+├─ tests/                   unittest 161 项（含 UI 冒烟、异常治理、会话互斥、硬解、配对校验、清除加速、ADB 服务诊断、确认治理、scrcpy 双协议、v1.25 六项增强）
 ├─ .github/workflows/ci.yml  GitHub Actions：compileall + ruff + except 审计 + 单测 + 28 张渲染 + 打包 exe
 ├─ assets/                  图标 / 品牌图 / scrcpy-server.jar（2.4）+ scrcpy-server-v5.2（ffmpeg.exe 与 platform-tools 不入库，构建时现取）
 ├─ docs/                    需求 / 能力清单 / UI 设计 / 当前版本验收报告 / 质量路线图
@@ -338,7 +340,8 @@ adb-screen-tool/
 - [x] v1.22.0 交付可信度与高频运维补齐：**A**——README 14 页脱敏图解（RFC 5737 虚构数据）、滞后文档/风险台账同步、`adb pair` 正向实测受 113 TV ROM 限制如实记录；**B**——固件备份分区勾选/实时控制台/进度/manifest、清除加速、扫描增强（网卡/超时/并发/历史）、ADB 5037 端口诊断、30 s 心跳与断线自动重连一次；单测 132/132、113 真机端到端 44/44
 - [x] v1.23.0 工程健康第二轮：**`RecordPage.__init__`（429 行）与 `DiagnosticsPage.__init__`（281 行）按职责拆分**（渲染 0 像素差）、**13 处散装危险确认收敛到 `danger_confirm` + 操作记录**（E6，设置页可查）、`adb.pull` 显式 serial 与批量推送暂存稳定性修复；`.72` root 真机固件备份 dd 全链路 17/17 闭环
 - [x] v1.24.0 scrcpy 升级：**内嵌 server 2.4 → 5.2 灰度升级**（双版本 jar 共存、设备端独立路径、环境变量回退）、`src/scrcpy_protocol.py` 按版本分派握手头/session 元数据/帧标志位、Android 6/11/14 多设备真机灰度验证、`NOTICE` 补齐 scrcpy Apache-2.0 声明；单测 143/143（详见 `docs/20261231_v1.24.0_验收报告.md`）
-- [x] GitHub Actions CI 自动构建（`9906fbe5` 起 main/tag 推送自动跑单测 + 28 张渲染 + 打包 exe + `--ffmpeg-test`；v1.19.1 起按 commit sha 去重 + 依赖锁版本；v1.20.0 起加 ruff 与离屏 UI 冒烟；v1.21.0 起加 except 审计）；Release 由本地 `tools/publish_release.py` 发布（**v1.24.0 已发布**，功能提交 `e179ec30`，Release 505085962，CI run `52929487716` success）
+- [x] v1.25.0 六项 P1 增强：脚本变量/循环重试/「文本不存在」、批量卸载与批量 Shell、应用缓存分项与权限授予/撤销、连接历史别名/收藏、夜间真机回归自动化、CI 自动发布（免 PAT）；单测 161/161（详见 `docs/20261231_v1.25.0_验收报告.md`）
+- [x] GitHub Actions CI 自动构建（`9906fbe5` 起 main/tag 推送自动跑单测 + 28 张渲染 + 打包 exe + `--ffmpeg-test`；v1.19.1 起按 commit sha 去重 + 依赖锁版本；v1.20.0 起加 ruff 与离屏 UI 冒烟；v1.21.0 起加 except 审计；v1.25.0 起 `.github/workflows/release.yml` 用内置 `GITHUB_TOKEN` 自动发布 Release 与资产、`.github/workflows/nightly.yml` 每日夜间回归）
 - [x] v1.19.1 代码审查修复：**脚本命令注入**（`text` 单引号安全引用 + 控制字符拒绝、`package_running` 包名校验、`run_script` 入口再校验）、**`text_visible` 旧 XML 假阳性**（dump 前删旧文件 + 校验输出）、**配置原子写**（tmp+fsync+`.bak`+`os.replace`，损坏备份 `config.corrupt.json`）、**非 ASCII 安装暂存**（含批量与远端名清洗）、**scrcpy 会话 serial 归属**、**server stdout drain**；CI 按 sha 去重 + 依赖锁版本；发版脚本超时/重试/幂等/`--resume-upload`；录屏真机复验通过，单测 91/91、真机端到端 44/44
 
 ## 许可

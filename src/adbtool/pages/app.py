@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """应用管理页：安装/卸载/停用、应用详情与权限、广告清理。"""
 
-from tool_log import log_warn
+from tool_log import log_action, log_warn
 import json
 import re
 import datetime
@@ -24,6 +24,7 @@ from ..core.appinfo import (
     UNINSTALL_SORT_KEY, UNINSTALL_STYLE, analyze_package, package_summary_rows,
     parse_package_dump,
 )
+from ..core import app_perms
 from ..core.compat import apk_stem, label_from_apk
 from ..core.paths import app_dir
 from ..core.utils import diagnose_install_failure, explain_adb_error
@@ -105,6 +106,8 @@ class AppDetailDialog(QDialog):
         self.info = None
         self._raw = ""
         self._busy = False
+        self._sdk = 0
+        self._cache = {}
         self.setWindowTitle(f"应用详情 — {self.app_name}")
         self.resize(800, 640)
 
@@ -159,6 +162,18 @@ class AppDetailDialog(QDialog):
         self.perm_table.setEditTriggers(QTableWidget.NoEditTriggers)
         root.addWidget(self.perm_table, 1)
 
+        perm_row = QHBoxLayout()
+        perm_row.setSpacing(6)
+        for text, fn, kind in (("授予所选权限", lambda: self._change_permission(True), "SoftButton"),
+                               ("撤销所选权限", lambda: self._change_permission(False), "SoftButton"),
+                               ("仅清缓存", self._clear_cache, "SoftButton")):
+            b = QPushButton(text)
+            b.setObjectName(kind)
+            b.clicked.connect(fn)
+            perm_row.addWidget(b)
+        perm_row.addStretch(1)
+        root.addLayout(perm_row)
+
         self.status = QLabel("正在读取 dumpsys package …")
         self.status.setObjectName("Hint")
         self.status.setWordWrap(True)
@@ -189,7 +204,9 @@ class AppDetailDialog(QDialog):
 
         def job():
             text = adb.shell_on(serial, f"dumpsys package {pkg}", timeout=60)
-            return text, parse_package_dump(text, pkg)
+            sdk = (adb.shell_on(serial, "getprop ro.build.version.sdk", timeout=10) or "").strip()
+            cache = app_perms.read_cache_breakdown(adb, serial, pkg)
+            return text, parse_package_dump(text, pkg), sdk, cache
 
         w = Worker(job)
         _keep(self.main, w)
@@ -203,9 +220,11 @@ class AppDetailDialog(QDialog):
 
     def _show(self, payload):
         self._busy = False
-        text, info = payload
+        text, info, sdk, cache = payload
         self._raw = text or ""
         self.info = info
+        self._sdk = sdk
+        self._cache = cache or {}
         if not info.get("found"):
             self.summary.setRowCount(0)
             self.perm_table.setRowCount(0)
@@ -213,7 +232,8 @@ class AppDetailDialog(QDialog):
             self.status.setText(
                 "未解析到包信息：设备未返回该应用的 dumpsys 数据（可能已卸载或包名不存在）。")
             return
-        rows = package_summary_rows(info, self.pkg)
+        rows = list(package_summary_rows(info, self.pkg))
+        rows.append(("缓存分项", app_perms.cache_summary(self._cache)))
         self.summary.setRowCount(len(rows))
         for i, (k, v) in enumerate(rows):
             self.summary.setItem(i, 0, QTableWidgetItem(k))
@@ -251,6 +271,7 @@ class AppDetailDialog(QDialog):
         if info.get("found"):
             for k, v in package_summary_rows(info, self.pkg):
                 lines.append(f"- {k}：{v}")
+            lines.append(f"- 缓存分项：{app_perms.cache_summary(self._cache)}")
             perms = info.get("permissions", [])
             lines.append("")
             lines.append(f"## 权限清单（{len(perms)} 项）")
@@ -305,6 +326,76 @@ class AppDetailDialog(QDialog):
             self.status.setText(f"设备未响应打开应用信息页：{text[:120]}")
         else:
             self.status.setText("已在设备上打开系统应用信息页。")
+
+    # ---------- 权限授予 / 撤销与仅清缓存（v1.25） ----------
+    def _selected_runtime_perm(self):
+        row = self.perm_table.currentRow()
+        perms = (self.info or {}).get("permissions", [])
+        if not (0 <= row < len(perms)):
+            return ""
+        p = perms[row]
+        return str(p.get("name", "")) if p.get("kind") == "runtime" else ""
+
+    def _change_permission(self, grant):
+        if self._busy:
+            return
+        perm = self._selected_runtime_perm()
+        if not perm:
+            self.status.setText("请先在权限表中选中一项「运行时权限」（其它权限由系统签名决定）。")
+            return
+        try:
+            cmd = (app_perms.grant_permission_cmd(self.pkg, perm) if grant
+                   else app_perms.revoke_permission_cmd(self.pkg, perm))
+        except app_perms.AppPermError as exc:
+            self.status.setText(str(exc))
+            return
+        word = "授予" if grant else "撤销"
+        if not danger_confirm(
+                self, f"确认{word}权限",
+                f"即将对 {self.app_name}（{self.pkg}）{word}权限：\n{perm}\n\n确认继续？",
+                confirm_text=f"确认{word}"):
+            return
+        adb, serial = self.main.adb, self.main.serial
+        rc, out, err = adb.run(["-s", serial, "shell", cmd], timeout=20)
+        text = ((out or "") + "\n" + (err or "")).strip()
+        low = text.lower()
+        if rc != 0 or "error" in low or "exception" in low or "not found" in low:
+            self.status.setText(f"{word}权限失败：{' '.join(text.split())[:160] or f'返回码 {rc}'}")
+            return
+        log_action("app_perms", cmd, f"serial={serial}")
+        self.status.setText(f"已{word}权限：{perm}")
+        self.main.banner.show_msg(f"已{word}权限：{perm}", "ok", 4000)
+        self.load()
+
+    def _clear_cache(self):
+        cmd = app_perms.clear_cache_cmd(self._sdk)
+        if not cmd:
+            self.status.setText(
+                f"当前设备 SDK={self._sdk or '未知'}，不支持 pm clear --cache（需 Android 11+）；"
+                "可在「打开系统应用信息」中手动清缓存。")
+            return
+        try:
+            full = f"{cmd} {app_perms.validate_package(self.pkg)}"
+        except app_perms.AppPermError as exc:
+            self.status.setText(str(exc))
+            return
+        if not danger_confirm(
+                self, "确认仅清缓存",
+                f"即将清理 {self.app_name}（{self.pkg}）的应用缓存（保留登录态与用户数据）：\n"
+                f"{full}\n\n确认继续？",
+                confirm_text="确认清理"):
+            return
+        adb, serial = self.main.adb, self.main.serial
+        rc, out, err = adb.run(["-s", serial, "shell", full], timeout=60)
+        text = ((out or "") + "\n" + (err or "")).strip()
+        low = text.lower()
+        if rc != 0 or "error" in low or "exception" in low:
+            self.status.setText(f"清理缓存失败：{' '.join(text.split())[:160] or f'返回码 {rc}'}")
+            return
+        log_action("app_perms.clear_cache", full, f"serial={serial}")
+        self.status.setText(f"已清理缓存：{' '.join(text.split())[:120] or 'Success'}")
+        self.main.banner.show_msg(f"已清理 {self.app_name} 缓存", "ok", 4000)
+        self.load()
 
 
 class AppPage(BasePage):

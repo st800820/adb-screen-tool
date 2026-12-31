@@ -360,6 +360,7 @@ class ControlPage(ControlScriptMixin, BasePage):
             ("新建", self.new_script, "SoftButton"),
             ("重命名", self.rename_script, "GhostButton"),
             ("删除", self.delete_script, "GhostButton"),
+            ("变量…", self.edit_script_vars, "GhostButton"),
             ("导入…", self.import_scripts, "GhostButton"),
             ("导出…", self.export_script, "GhostButton"),
         ):

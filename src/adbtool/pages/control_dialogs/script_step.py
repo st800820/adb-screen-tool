@@ -3,7 +3,7 @@
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
-    QPushButton, QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
+    QPlainTextEdit, QPushButton, QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 
@@ -197,6 +197,53 @@ class ScriptStepDialog(QDialog):
         v.addLayout(r4)
         self._add_page("condition", w)
 
+        # setvar（v1.25）
+        w = QWidget()
+        f = QHBoxLayout(w)
+        f.setContentsMargins(0, 0, 0, 0)
+        f.setSpacing(8)
+        f.addWidget(QLabel("变量名"))
+        self.edit_var_name = QLineEdit()
+        self.edit_var_name.setObjectName("FieldInput")
+        self.edit_var_name.setPlaceholderText("例如 pkg / idx（字母或下划线开头）")
+        f.addWidget(self.edit_var_name, 1)
+        f.addWidget(QLabel("变量值"))
+        self.edit_var_value = QLineEdit()
+        self.edit_var_value.setObjectName("FieldInput")
+        self.edit_var_value.setPlaceholderText("可引用 ${其它变量}，最多 200 字符")
+        f.addWidget(self.edit_var_value, 1)
+        self._add_page("setvar", w)
+
+        # loop（v1.25）：子步骤以 JSON 数组编辑，保存前统一 normalize_step 校验
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(6)
+        r1 = QHBoxLayout()
+        r1.addWidget(QLabel("循环次数"))
+        self.spin_times = QSpinBox()
+        self.spin_times.setRange(1, 100)
+        self.spin_times.setValue(2)
+        r1.addWidget(self.spin_times)
+        r1.addWidget(QLabel("每轮失败重试"))
+        self.spin_retry = QSpinBox()
+        self.spin_retry.setRange(0, 5)
+        self.spin_retry.setValue(0)
+        r1.addWidget(self.spin_retry)
+        r1.addWidget(QLabel("失败处理"))
+        self.cmb_loop_fail = QComboBox()
+        self.cmb_loop_fail.addItem("中止脚本", "abort")
+        self.cmb_loop_fail.addItem("继续下一轮", "continue")
+        self.cmb_loop_fail.addItem("跳出循环", "break")
+        r1.addWidget(self.cmb_loop_fail, 1)
+        v.addLayout(r1)
+        v.addWidget(QLabel("子步骤（JSON 数组，例如 [{\"op\": \"tap\", \"x\": 100, \"y\": 200}]）"))
+        self.edit_loop_body = QPlainTextEdit()
+        self.edit_loop_body.setMaximumHeight(110)
+        self.edit_loop_body.setPlaceholderText('[{"op": "wait", "ms": 500}]')
+        v.addWidget(self.edit_loop_body)
+        self._add_page("loop", w)
+
         root.addWidget(self.stack)
         btns = QHBoxLayout()
         btns.addStretch(1)
@@ -256,6 +303,18 @@ class ScriptStepDialog(QDialog):
             oi = self.cmb_on_timeout.findData(step.get("on_timeout", "abort"))
             if oi >= 0:
                 self.cmb_on_timeout.setCurrentIndex(oi)
+        elif op == "setvar":
+            self.edit_var_name.setText(str(step.get("name", "")))
+            self.edit_var_value.setText(str(step.get("value", "")))
+        elif op == "loop":
+            self.spin_times.setValue(int(step.get("times", 1)))
+            self.spin_retry.setValue(int(step.get("retry", 0)))
+            fi = self.cmb_loop_fail.findData(step.get("on_fail", "abort"))
+            if fi >= 0:
+                self.cmb_loop_fail.setCurrentIndex(fi)
+            import json
+            self.edit_loop_body.setPlainText(
+                json.dumps(step.get("steps") or [], ensure_ascii=False, indent=2))
 
     def _raw(self):
         op = self.cmb_op.currentData()
@@ -282,6 +341,15 @@ class ScriptStepDialog(QDialog):
                     "timeout_ms": self.spin_timeout.value(),
                     "interval_ms": self.spin_interval.value(),
                     "on_timeout": self.cmb_on_timeout.currentData()}
+        if op == "setvar":
+            return {"op": "setvar", "name": self.edit_var_name.text().strip(),
+                    "value": self.edit_var_value.text()}
+        if op == "loop":
+            import json
+            return {"op": "loop", "times": self.spin_times.value(),
+                    "retry": self.spin_retry.value(),
+                    "on_fail": self.cmb_loop_fail.currentData(),
+                    "steps": json.loads(self.edit_loop_body.toPlainText() or "[]")}
         return {"op": op}
 
     def accept(self):
@@ -290,6 +358,9 @@ class ScriptStepDialog(QDialog):
             self.result_step = normalize_step(self._raw(), 0)
         except ScriptError as exc:
             QMessageBox.warning(self, "步骤不合法", str(exc))
+            return
+        except ValueError as exc:
+            QMessageBox.warning(self, "子步骤 JSON 不合法", str(exc))
             return
         super().accept()
 

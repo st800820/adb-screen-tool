@@ -20,7 +20,6 @@
   原理：PyInstaller 只支持 --exclude-module（Python 模块），
         要剔除二进制必须走 .spec 文件在 Analysis 之后过滤 binaries。
 """
-import os
 import re
 import shutil
 import subprocess

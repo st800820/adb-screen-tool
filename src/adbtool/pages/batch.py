@@ -11,10 +11,12 @@ import time
 from PySide6.QtCore import Qt, QThreadPool
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QDialog, QWidget, QLabel, QPushButton, QLineEdit, QComboBox, QSpinBox, QVBoxLayout, QHBoxLayout, QTableWidget, QTableWidgetItem, QHeaderView, QFileDialog,
-    QMessageBox,
+    QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView,
+    QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from ..ui.confirm import danger_confirm
 from ..core.adb import Worker
 from ..core.paths import app_dir
 import batch_ops
@@ -163,6 +165,30 @@ class BatchOpsDialog(QDialog):
         log_row.addWidget(self._hint("流式读取后自动停止（logcat -d 在老设备上会挂住）"), 1)
         root.addWidget(self.log_row_host)
 
+        self.uninstall_row_host = QWidget()
+        urow = QHBoxLayout(self.uninstall_row_host)
+        urow.setContentsMargins(0, 0, 0, 0)
+        urow.setSpacing(8)
+        urow.addWidget(QLabel("包名"))
+        self.pkg_edit = QLineEdit()
+        self.pkg_edit.setObjectName("FieldInput")
+        self.pkg_edit.setPlaceholderText("例如 com.example.app（系统核心组件禁止卸载）")
+        urow.addWidget(self.pkg_edit, 1)
+        self.chk_keep_data = QCheckBox("保留数据 (-k)")
+        urow.addWidget(self.chk_keep_data)
+        root.addWidget(self.uninstall_row_host)
+
+        self.shell_row_host = QWidget()
+        shrow = QHBoxLayout(self.shell_row_host)
+        shrow.setContentsMargins(0, 0, 0, 0)
+        shrow.setSpacing(8)
+        shrow.addWidget(QLabel("Shell 命令"))
+        self.shell_edit = QLineEdit()
+        self.shell_edit.setObjectName("FieldInput")
+        self.shell_edit.setPlaceholderText("例如 getprop ro.build.version.release（禁止 su / reboot / dd of= 等高危命令）")
+        shrow.addWidget(self.shell_edit, 1)
+        root.addWidget(self.shell_row_host)
+
         run_row = QHBoxLayout()
         run_row.setSpacing(8)
         self.btn_run = QPushButton("开始执行")
@@ -274,6 +300,8 @@ class BatchOpsDialog(QDialog):
         self.file_row_host.setVisible(op in ("install", "push"))
         self.push_row_host.setVisible(op == "push")
         self.log_row_host.setVisible(op == "logcat")
+        self.uninstall_row_host.setVisible(op == "uninstall")
+        self.shell_row_host.setVisible(op == "shell")
         if op == "install":
             self.lbl_file.setText("APK 文件")
             self.file_edit.setPlaceholderText("选择要安装到所有设备的 APK 文件")
@@ -335,6 +363,35 @@ class BatchOpsDialog(QDialog):
             params["remote_dir"] = remote_dir
         if op == "logcat":
             params["seconds"] = int(self.spin_seconds.value())
+        if op == "uninstall":
+            pkg = self.pkg_edit.text().strip()
+            if not batch_ops.PKG_RE.match(pkg):
+                QMessageBox.information(self, "提示", "请输入合法包名，例如 com.example.app。")
+                return
+            if batch_ops.is_core_package(pkg):
+                QMessageBox.warning(self, "禁止操作", "系统核心组件不允许批量卸载。")
+                return
+            params["pkg"] = pkg
+            params["keep_data"] = self.chk_keep_data.isChecked()
+            if not danger_confirm(
+                    self, "确认批量卸载",
+                    f"即将对已勾选的 {len(serials)} 台设备卸载 {pkg}"
+                    + ("（保留数据 -k）" if params["keep_data"] else "（含应用数据）")
+                    + "。此操作不可逆，确认继续？",
+                    confirm_text="确认批量卸载"):
+                return
+        if op == "shell":
+            try:
+                cmd = batch_ops.validate_shell_command(self.shell_edit.text())
+            except RuntimeError as exc:
+                QMessageBox.warning(self, "命令不合法", str(exc))
+                return
+            params["command"] = cmd
+            if not danger_confirm(
+                    self, "确认批量 Shell",
+                    f"即将对已勾选的 {len(serials)} 台设备执行：\n{cmd}\n\n确认继续？",
+                    confirm_text="确认执行"):
+                return
         if op in ("screenshot", "logcat") and not out_dir:
             QMessageBox.information(self, "提示", "请先选择输出目录。")
             return

@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
-"""批量运维原语（v1.19）：对指定 serial 执行截屏 / 安装 APK / 推送文件 / 采集日志。
+"""批量运维原语（v1.19，v1.25 增强）：截屏 / 安装 / 推送 / 日志 / 卸载 / Shell。
 
 只依赖 adb 的 run / shell_on / logcat_snapshot 接口（不读写 self.serial），
 UI 层「批量运维」对话框为每台在线设备起一个 Worker 并行调用，互不干扰。
 """
 
-from tool_log import log_warn
+from tool_log import log_action, log_warn
 import os
 import re
 import shutil
@@ -16,12 +16,34 @@ from pathlib import Path
 from adbtool.core.paths import _ascii_stage_path
 
 _SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
+PKG_RE = re.compile(r"^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$")
+# 批量 shell 禁止的高危片段（设备端破坏性命令），UI 层另有 danger_confirm 二次确认
+_SHELL_FORBID = (
+    re.compile(r"(?:^|[;&|])\s*\bsu\b", re.I),
+    re.compile(r"\breboot\b", re.I),
+    re.compile(r"\bmkfs\b", re.I),
+    re.compile(r"\bdd\b[^\n]*\bof\s*=", re.I),
+    re.compile(r"\bwipe\b", re.I),
+    re.compile(r"\bfastboot\b", re.I),
+    re.compile(r"\bformat\b", re.I),
+    re.compile(r"\bshutdown\b", re.I),
+    re.compile(r"rm\s+-[a-z]*[rf][a-z]*\s+/\s*(?:;?\s*$)", re.I),
+    re.compile(r"chmod\s+[0-7]{3,4}\s+/", re.I),
+    re.compile(r"setprop\s+persist\.", re.I),
+)
+_CORE_PKGS = frozenset({
+    "android", "com.android.systemui", "com.android.settings",
+    "com.android.packageinstaller", "com.android.permissioncontroller",
+    "com.android.providers.settings",
+})
 
 OPS = (
     ("screenshot", "批量截屏", "每台设备截一张 PNG 存到输出目录"),
     ("install", "批量安装 APK", "对每台设备执行 adb install -r（同架构通用 APK）"),
     ("push", "批量推送文件", "把同一个本地文件推到每台设备的指定目录"),
     ("logcat", "批量采集日志", "每台设备抓取一段 logcat 快照并附设备型号信息"),
+    ("uninstall", "批量卸载应用", "对每台设备执行 pm uninstall；系统核心组件禁止卸载，需二次确认"),
+    ("shell", "批量 Shell", "对每台设备执行同一条只读/运维命令；高危片段禁止，需二次确认"),
 )
 
 
@@ -182,6 +204,52 @@ def device_model(adb, serial, timeout=8):
         return ""
 
 
+def is_core_package(pkg):
+    """是否为禁止批量卸载的系统核心组件。"""
+    return str(pkg or "").strip() in _CORE_PKGS
+
+
+def validate_shell_command(command):
+    """校验批量 Shell 命令；拒绝空/超长/控制字符/高危片段。"""
+    s = str(command or "").strip()
+    if not s or len(s) > 500:
+        raise RuntimeError("Shell 命令不能为空且不超过 500 字符")
+    if any(ord(ch) < 0x20 and ch != "\t" for ch in s):
+        raise RuntimeError("Shell 命令包含非法控制字符")
+    for pat in _SHELL_FORBID:
+        if pat.search(s):
+            raise RuntimeError(f"Shell 命令包含禁止的高危片段：{pat.pattern}")
+    return s
+
+
+def uninstall_package(adb, serial, pkg, keep_data=False, timeout=180):
+    """对单台设备执行 pm uninstall；包名严格校验，核心系统组件拒绝卸载。"""
+    pkg = str(pkg or "").strip()
+    if not PKG_RE.match(pkg):
+        raise RuntimeError("包名不合法（例如 com.example.app）")
+    if is_core_package(pkg):
+        raise RuntimeError(f"系统核心组件不允许批量卸载：{pkg}")
+    cmd = f"pm uninstall {'-k ' if keep_data else ''}{pkg}"
+    rc, out, err = adb.run(["-s", serial, "shell", cmd], timeout=timeout)
+    text = (_text(out) + "\n" + _text(err)).strip()
+    low = text.lower()
+    if rc != 0 or "failure" in low or "error" in low or "not found" in low:
+        raise RuntimeError(" ".join(text.split())[:200] or f"返回码 {rc}")
+    log_action("batch_ops.uninstall", cmd, f"serial={serial}")
+    return " ".join(text.split())[:120] or "Success"
+
+
+def shell_command(adb, serial, command, timeout=60):
+    """对单台设备执行一条 Shell 命令；返回截断输出，失败抛 RuntimeError。"""
+    cmd = validate_shell_command(command)
+    rc, out, err = adb.run(["-s", serial, "shell", cmd], timeout=timeout)
+    text = (_text(out) + "\n" + _text(err)).strip()
+    if rc != 0:
+        raise RuntimeError(" ".join(text.split())[:200] or f"返回码 {rc}")
+    log_action("batch_ops.shell", cmd, f"serial={serial}")
+    return " ".join(text.split())[:500] or "（无输出）"
+
+
 def run_one(adb, serial, op, params):
     """按操作类型分派到具体原语（UI 每台设备一个 Worker 调用）；失败抛异常。"""
     params = params or {}
@@ -195,4 +263,10 @@ def run_one(adb, serial, op, params):
     if op == "logcat":
         return collect_log(adb, serial, params["out_dir"], stamp=params.get("stamp"),
                            seconds=float(params.get("seconds", 5)))
+    if op == "uninstall":
+        return uninstall_package(adb, serial, params["pkg"],
+                                 keep_data=bool(params.get("keep_data")))
+    if op == "shell":
+        return shell_command(adb, serial, params["command"],
+                             timeout=float(params.get("timeout", 60)))
     raise RuntimeError(f"未知批量操作：{op}")

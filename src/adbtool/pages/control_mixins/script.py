@@ -7,7 +7,10 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog, QFileDialog, QInputDialog, QMessageBox, QTableWidgetItem
+from PySide6.QtWidgets import (
+    QDialog, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMessageBox,
+    QPlainTextEdit, QPushButton, QTableWidgetItem, QVBoxLayout,
+)
 
 from ...core.paths import app_dir
 from ..control_dialogs import ScriptStepDialog, _ScriptLog
@@ -431,4 +434,60 @@ class ControlScriptMixin:
             QMessageBox.warning(self, "导出失败", f"写入文件失败：{exc}")
             return
         self.script_status.setText(f"已导出脚本「{script.get('name')}」→ {p}")
+
+    # ----- 脚本变量（v1.25） -----
+    def edit_script_vars(self):
+        """编辑当前脚本的 `${var}` 变量表（每行 name=value，# 开头为注释）。"""
+        from macro_script import ScriptError, normalize_vars
+        script, idx = self._current_script()
+        if not script:
+            QMessageBox.information(self, "提示", "请先选择或新建一个脚本。")
+            return
+        cur = script.get("vars") or {}
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"脚本变量 — {script.get('name') or '未命名脚本'}")
+        dlg.setMinimumWidth(460)
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(QLabel(
+            "每行一条 name=value，步骤中可用 ${name} 引用；也可用「设置变量」步骤在运行时改写。"))
+        edit = QPlainTextEdit()
+        edit.setPlainText("\n".join(f"{k}={v}" for k, v in cur.items()))
+        edit.setMaximumHeight(220)
+        lay.addWidget(edit)
+        row = QHBoxLayout()
+        ok = QPushButton("保存变量")
+        ok.setObjectName("PrimaryButton")
+        cancel = QPushButton("取消")
+        cancel.setObjectName("GhostButton")
+        row.addStretch(1)
+        row.addWidget(ok)
+        row.addWidget(cancel)
+        lay.addLayout(row)
+        ok.clicked.connect(dlg.accept)
+        cancel.clicked.connect(dlg.reject)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        raw = {}
+        for line in edit.toPlainText().splitlines():
+            s = line.strip()
+            if not s or s.startswith("#") or "=" not in s:
+                continue
+            k, v = s.split("=", 1)
+            raw[k.strip()] = v.strip()
+        try:
+            variables = normalize_vars(raw)
+        except ScriptError as exc:
+            QMessageBox.warning(self, "变量不合法", str(exc))
+            return
+        scripts = self._scripts()
+        name = scripts[idx].get("name") or "未命名脚本"
+        new_script = dict(scripts[idx])
+        if variables:
+            new_script["vars"] = variables
+        else:
+            new_script.pop("vars", None)
+        scripts[idx] = new_script
+        self._save_scripts(scripts)
+        self.refresh_scripts(select=name)
+        self.script_status.setText(f"已保存 {len(variables)} 个脚本变量：{', '.join(variables) or '（空）'}")
 
