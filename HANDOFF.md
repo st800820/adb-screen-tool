@@ -1,6 +1,6 @@
 # HANDOFF — ADB Screen Tool
 
-> 当前版本：v1.23.0（**本地构建，待发布**：`output/ADB_Screen_Tool_v1.23.0.exe`，58,555,877 字节；136/136 单测、ruff 0 错、except 审计 0 违规、确认审计 0 遗漏、`.72` root 真机固件备份 17/17；详见 `docs/20261231_v1.23.0_验收报告.md`）
+> 当前版本：v1.23.0（**已发布**：功能提交 `34308113`，tag/Release `v1.23.0`（Release id 504953025），资产 `ADB_Screen_Tool.exe` 58,555,877 字节，SHA-256 `3b73f3e6…808f12` 与本地一致；CI run 52909011797 test+build 全绿。本地 exe `output/ADB_Screen_Tool_v1.23.0.exe`；详见 `docs/20261231_v1.23.0_验收报告.md`）
 > 上一已发布版本：v1.22.0（功能提交 `18f08281`，最终 main/tag `b61a7aae`，Release id 504889834，资产 `ADB_Screen_Tool.exe` 58,495,629 字节，SHA-256 `5db901f5…48d76`；CI run 52899706419 success）
 
 ## v1.23.0 工程健康第二轮 + root 真机闭环（2026-12-31）
