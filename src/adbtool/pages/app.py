@@ -11,6 +11,7 @@ from PySide6.QtCore import (
     Qt, QTimer, Signal, QThreadPool,
 )
 from PySide6.QtGui import QColor
+from adbtool.ui.confirm import danger_confirm
 from PySide6.QtWidgets import (
     QApplication, QLabel, QPushButton, QLineEdit, QCheckBox, QVBoxLayout, QHBoxLayout,
     QTableWidget, QTableWidgetItem, QHeaderView, QTextEdit, QFileDialog, QMessageBox, QDialog,
@@ -557,11 +558,9 @@ class AppPage(BasePage):
         if dlg.exec() != QDialog.Accepted or not dlg.pkg:
             return
         pkg = dlg.pkg
-        if QMessageBox.warning(
-                self, "确认卸载并重试",
-                f"将卸载 {pkg} 并重新安装：\n{Path(apk).name}\n\n"
+        if danger_confirm(self, "确认卸载并重试", f"将卸载 {pkg} 并重新安装：\n{Path(apk).name}\n\n"
                 "卸载会删除该应用的本地数据，且不可恢复。确定继续？",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                           tag="pages.app", action="确认卸载并重试") != QMessageBox.Yes:
             return
         self.main.set_busy(True, "卸载并重试…")
         self.log(f"卸载冲突应用 {pkg} 后重试安装 …")
@@ -989,12 +988,10 @@ class AppPage(BasePage):
         pkg = self.selected_pkg()
         if not pkg or not self.require_device():
             return
-        answer = QMessageBox.warning(
-            self, "确认清除应用数据",
-            f"将清除 {pkg} 的全部本地数据，包括登录状态、设置和离线内容。\n\n"
+        answer = danger_confirm(self, "确认清除应用数据", f"将清除 {pkg} 的全部本地数据，包括登录状态、设置和离线内容。\n\n"
             "此操作无法撤销，确定继续吗？",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-        if answer != QMessageBox.Yes:
+                           tag="pages.app", action="确认清除应用数据")
+        if not answer:
             return
 
         def job():
@@ -1084,11 +1081,9 @@ class AppPage(BasePage):
         note = "\n\n卸载会删除应用本地数据。此操作无法撤销。"
         if blocked:
             note += f"\n已自动跳过 {len(blocked)} 个系统关键组件。"
-        answer = QMessageBox.warning(
-            self, "确认批量卸载",
-            f"将卸载 {len(eligible)} 个应用：\n\n{preview}{note}\n\n继续吗？",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-        if answer != QMessageBox.Yes:
+        answer = danger_confirm(self, "确认批量卸载", f"将卸载 {len(eligible)} 个应用：\n\n{preview}{note}\n\n继续吗？",
+                           tag="pages.app", action="确认批量卸载")
+        if not answer:
             return
 
         self.main.set_busy(True, "批量卸载中…")
@@ -1322,11 +1317,9 @@ class AdCleanDialog(QDialog):
         if not pkgs:
             self.status.setText("请先勾选要处理的项目。")
             return
-        if mode == "uninstall" and QMessageBox.warning(
-                self, "确认卸载",
-                f"将对 {len(pkgs)} 个包执行 pm uninstall --user 0（可通过「恢复」还原）。"
+        if mode == "uninstall" and danger_confirm(self, "确认卸载", f"将对 {len(pkgs)} 个包执行 pm uninstall --user 0（可通过「恢复」还原）。"
                 "确定继续？",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                           tag="pages.app", action="确认卸载") != QMessageBox.Yes:
             return
         adb = self.main.adb
         serial = self.main.serial

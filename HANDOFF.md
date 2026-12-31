@@ -1,6 +1,15 @@
 # HANDOFF — ADB Screen Tool
 
-> 当前版本：v1.22.0（**已发布**：功能提交 `18f08281`，tag/Release `v1.22.0`（Release id 504889834），资产 `ADB_Screen_Tool.exe` 58,495,629 字节，SHA-256 `5db901f5…48d76` 与本地一致；CI run 52898820621 test+build 全绿。本地 exe `output/ADB_Screen_Tool_v1.22.0.exe`；详见 `docs/20261231_v1.22.0_验收报告.md`）
+> 当前版本：v1.23.0（**本地构建，待发布**：`output/ADB_Screen_Tool_v1.23.0.exe`，58,555,877 字节；136/136 单测、ruff 0 错、except 审计 0 违规、确认审计 0 遗漏、`.72` root 真机固件备份 17/17；详见 `docs/20261231_v1.23.0_验收报告.md`）
+> 上一已发布版本：v1.22.0（功能提交 `18f08281`，最终 main/tag `b61a7aae`，Release id 504889834，资产 `ADB_Screen_Tool.exe` 58,495,629 字节，SHA-256 `5db901f5…48d76`；CI run 52899706419 success）
+
+## v1.23.0 工程健康第二轮 + root 真机闭环（2026-12-31）
+
+- **`.72` root 真机闭环**：`temp/v122_root_backup_probe.py` 在 BAOFENG_TV / Android 6 / `su0` 真机离屏实跑 `StoragePage`，18 个命名分区、eMMC 健康 6 行、多选 dd 备份 dtb/frc **2/2**（SHA256 + manifest + 远端中转清理 + 控制台/进度）、清除加速安全项 2/2，合计 **17/17**。端到端 41/44（3 项为该机 `com.bestv.ott` 无法拉起，历史一致）。
+- **真机暴露并修复**：`AdbClient.pull` 加 `serial=""` 并在 `StoragePage.backup_selected` 显式传 serial；`src/batch_ops.py` 批量推送非 ASCII 路径暂存改走 `_ascii_stage_path`（稳定 `%LOCALAPPDATA%\ADBScreenTool\tmp` + UUID 后缀），消除 `adb: error: cannot stat` 偶发。
+- **C1/C2 长函数拆分**：`RecordPage.__init__`（429 行）与 `DiagnosticsPage.__init__`（281 行）按职责拆为构建方法（均 <80 行）；`05_record.png` / `09_diagnostics.png` 拆分前后 **0 像素差**。
+- **C3 统一确认与操作记录（E6）**：新增 `src/adbtool/ui/confirm.py`（`danger_confirm`、`ActionLogDialog`）、`src/tool_log.py` 增 `log_action` / `read_action_log`；13 处散装 `QMessageBox.warning` Yes/No 确认收敛（默认「否」，确认后写 `[ACTION]` 记录），设置页「操作记录」按钮查看最近 100 条；新增 `tools/confirm_audit.py` 与 `tests/test_confirm_governance.py`。
+- **限制**：`adb pair` 正向配对仍需开启无线调试配对的设备复验；分区写回未在任何设备上执行。
 > 上一已发布版本：v1.21.0（main / tag `00456021`，Release id 504793277，资产 `ADB_Screen_Tool.exe` 58,471,200 字节，SHA-256 `27959776…EDFB658`；CI run 52884314003 success）
 
 ## v1.22.0 交付可信度（A）与高频运维补齐（B，2026-12-31）

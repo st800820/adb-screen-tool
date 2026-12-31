@@ -4,6 +4,7 @@ from tool_log import log_warn
 import re
 
 from PySide6.QtCore import Qt, QThreadPool
+from adbtool.ui.confirm import danger_confirm
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel,
     QListWidget, QMessageBox, QPushButton, QScrollArea, QSpinBox,
@@ -639,13 +640,11 @@ class SystemToolsDialog(QDialog):
         if dlg.exec() != QDialog.Accepted or not dlg.picked:
             return
         pkg = dlg.picked
-        if QMessageBox.warning(
-                self, "确认停用应用",
-                f"将停用 {pkg}（pm disable-user --user 0）。\n\n"
+        if danger_confirm(self, "确认停用应用", f"将停用 {pkg}（pm disable-user --user 0）。\n\n"
                 "停用后该应用从桌面消失、不再运行，系统分区文件不会被删除；"
                 "可随时在本对话框「启用所选」恢复。\n"
                 "停用系统关键组件可能导致设备异常，请确认用途后再继续。\n\n确定继续？",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                           tag="pages.control_dialogs.system_tools", action="确认停用应用") != QMessageBox.Yes:
             return
         adb, serial = self.main.adb, self.main.serial
 
@@ -713,9 +712,8 @@ class SystemToolsDialog(QDialog):
             msg += ("其中包含高影响项（会停止后台应用 / 删除应用外部缓存 / 清空 logcat），"
                     "可能导致正在运行的任务中断或老设备 logd 卡死。\n\n")
         msg += "确认继续？"
-        if QMessageBox.warning(self, "确认清除加速", msg,
-                               QMessageBox.Yes | QMessageBox.No,
-                               QMessageBox.No) != QMessageBox.Yes:
+        if danger_confirm(self, "确认清除加速", msg,
+                           tag="pages.control_dialogs.system_tools", action="确认清除加速") != QMessageBox.Yes:
             return
         adb, serial = self.main.adb, self.main.serial
         self._busy = True

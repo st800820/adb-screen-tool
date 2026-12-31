@@ -2,6 +2,7 @@
 """设置页。"""
 
 from PySide6.QtCore import Qt, QTimer
+from adbtool.ui.confirm import ActionLogDialog, danger_confirm
 from PySide6.QtWidgets import (
     QWidget, QLabel, QPushButton, QLineEdit, QSpinBox, QComboBox, QCheckBox, QVBoxLayout,
     QHBoxLayout, QPlainTextEdit, QFileDialog, QMessageBox, QScrollArea, QFrame, QFormLayout,
@@ -192,8 +193,12 @@ class SettingsPage(BasePage):
         root_off = QPushButton("adb unroot")
         root_off.setObjectName("GhostButton")
         root_off.clicked.connect(lambda: self.root_mode(False))
+        log_btn = QPushButton("操作记录")
+        log_btn.setObjectName("GhostButton")
+        log_btn.clicked.connect(self.show_action_log)
         reboot_row.addWidget(root_on)
         reboot_row.addWidget(root_off)
+        reboot_row.addWidget(log_btn)
         reboot_row.addStretch(1)
         dev.add_layout(reboot_row)
         dev.add(self._hint(
@@ -219,6 +224,10 @@ class SettingsPage(BasePage):
         QTimer.singleShot(300, self.refresh_root_state)
 
     # ---- 开发者工具 ----
+    def show_action_log(self):
+        """查看已确认的高风险操作记录。"""
+        ActionLogDialog(self).exec()
+
     def forward_add(self):
         if not self.require_device():
             return
@@ -274,11 +283,9 @@ class SettingsPage(BasePage):
             return
         mode = {"系统": "", "Recovery": "recovery", "Bootloader": "bootloader"}[
             self.reboot_combo.currentText()]
-        if QMessageBox.warning(
-                self, "确认重启",
-                f"将把设备重启到「{self.reboot_combo.currentText()}」模式，"
+        if danger_confirm(self, "确认重启", f"将把设备重启到「{self.reboot_combo.currentText()}」模式，"
                 "连接会中断。确定继续？",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                           tag="pages.settings", action="确认重启") != QMessageBox.Yes:
             return
 
         def job():
@@ -292,11 +299,9 @@ class SettingsPage(BasePage):
     def root_mode(self, enable: bool):
         if not self.require_device():
             return
-        if QMessageBox.warning(
-                self, "确认切换 Root 模式",
-                f"将执行 adb {'root' if enable else 'unroot'}，"
+        if danger_confirm(self, "确认切换 Root 模式", f"将执行 adb {'root' if enable else 'unroot'}，"
                 "adb 可能短暂断开，且仅部分设备支持。确定继续？",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                           tag="pages.settings", action="确认切换 Root 模式") != QMessageBox.Yes:
             return
 
         def job():

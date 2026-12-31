@@ -52,7 +52,7 @@ def app_subdir(name: str) -> Path:
     return d
 
 
-def _ascii_stage_path(suffix: str = "") -> Path:
+def _ascii_stage_path(suffix: str = "", prefix: str = "stage_") -> Path:
     """在纯 ASCII 目录里生成一个暂存文件路径。
 
     adb 的 Windows 版在路径含非 ASCII 字符时会报
@@ -70,5 +70,6 @@ def _ascii_stage_path(suffix: str = "") -> Path:
             continue
     if base is None:
         base = Path(tempfile.gettempdir())
-    name = f"stage_{os.getpid()}_{int(time.time() * 1000)}{suffix}"
+    import uuid
+    name = f"{prefix}{os.getpid()}_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}{suffix}"
     return base / name

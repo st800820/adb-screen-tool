@@ -551,19 +551,21 @@ class AdbClient:
                 props[key] = val
         return props
 
-    def pull(self, remote: str, local: str, timeout: int = 120):
+    def pull(self, remote: str, local: str, timeout: int = 120, serial: str = ""):
         """把设备端文件拉到本地。
 
         adb 的 Windows 版在**目标路径含非 ASCII 字符**时会报
         "cannot create file/directory" 而直接失败（中文目录必现）。
         因此非 ASCII 路径统一先拉到纯 ASCII 的暂存目录，
         再由 Python 搬运到最终位置。
+        serial 为空时沿用 self.serial；显式传入则固定操作该设备（多设备互不干扰）。
         """
+        prefix = ["-s", serial] if serial else self._s([])
         local_path = Path(local)
         if str(local_path).isascii():
-            return self.run(self._s(["pull", remote, local]), timeout=timeout)
+            return self.run(prefix + ["pull", remote, local], timeout=timeout)
         stage = _ascii_stage_path(local_path.suffix)
-        rc, out, err = self.run(self._s(["pull", remote, str(stage)]), timeout=timeout)
+        rc, out, err = self.run(prefix + ["pull", remote, str(stage)], timeout=timeout)
         if rc != 0 or not stage.exists():
             try:
                 stage.unlink()

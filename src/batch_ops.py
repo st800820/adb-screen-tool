@@ -13,6 +13,8 @@ import time
 
 from pathlib import Path
 
+from adbtool.core.paths import _ascii_stage_path
+
 _SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 OPS = (
@@ -109,8 +111,9 @@ def push_file(adb, serial, local, remote_dir, timeout=300):
     tmp = None
     if not src.isascii():
         # Windows adb 对非 ASCII 源路径会失败：先复制到纯 ASCII 临时文件再推
-        base = os.environ.get("TEMP") or os.environ.get("TMP") or "."
-        tmp = Path(base) / f"adbtool_bpush_{os.getpid()}_{int(time.time() * 1000)}{src_path.suffix}"
+        # 统一走稳定 ASCII 暂存路径（避免 WorkDaddy 等易清理的客户端临时目录），
+        # 文件名带唯一后缀，多台设备并发推送不会互相覆盖。
+        tmp = _ascii_stage_path(src_path.suffix, prefix="adbtool_bpush_")
         try:
             shutil.copy2(src, tmp)
             src = str(tmp)

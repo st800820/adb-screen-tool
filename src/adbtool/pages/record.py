@@ -57,6 +57,21 @@ class RecordPage(BasePage):
 
     def __init__(self, main):
         super().__init__(main)
+        root = add_page_header(self, "屏幕录制", "Screen Recorder")
+        self._page_header.subtitle_label.setToolTip(
+            "录制前会唤醒设备，并按 Android 版本探测单段时长；旧设备超限时自动分段。\n"
+            "停止后程序会完成封装、检查与列表刷新，再提示文件可打开。\n"
+            "声音仅适用于 scrcpy 引擎和 Android 11+；厂商系统可能限制内部音频。\n"
+            "定时录制期间请保持本程序运行。")
+        body = QHBoxLayout()
+        body.setSpacing(14)
+        root.addLayout(body, 1)
+        self._build_left(body)
+        self._build_right(body)
+        self._init_timers()
+
+    def _init_state(self):
+        """初始化录制会话与定时器状态。"""
         self._proc = None
         self._stop_flag = False
         self._scrcpy_fallback = False
@@ -75,17 +90,16 @@ class RecordPage(BasePage):
         self._last_vframes = 0
         self._stall_sec = 0
         self._stall_lbl = False
-
-        root = add_page_header(self, "屏幕录制", "Screen Recorder")
-        self._page_header.subtitle_label.setToolTip(
-            "录制前会唤醒设备，并按 Android 版本探测单段时长；旧设备超限时自动分段。\n"
-            "停止后程序会完成封装、检查与列表刷新，再提示文件可打开。\n"
-            "声音仅适用于 scrcpy 引擎和 Android 11+；厂商系统可能限制内部音频。\n"
-            "定时录制期间请保持本程序运行。")
-        body = QHBoxLayout()
-        body.setSpacing(14)
-        root.addLayout(body, 1)
-
+    def _form(self):
+        f = QFormLayout()
+        f.setContentsMargins(0, 0, 0, 0)
+        f.setHorizontalSpacing(10)
+        f.setVerticalSpacing(8)
+        f.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        f.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        return f
+    def _build_left(self, body):
+        """构建左侧滚动设置列与开始/停止按钮。"""
         # ---------------- 左：常用设置（高级项折叠）+ 开始/停止 ----------------
         left_col = QVBoxLayout()
         left_col.setSpacing(10)
@@ -107,16 +121,25 @@ class RecordPage(BasePage):
         left = Card("录制设置")
         _lay.addWidget(left)
         _lay.addStretch(1)
+        self._build_basic_settings(left)
+        self._build_advanced_settings(left)
 
-        def _form():
-            f = QFormLayout()
-            f.setContentsMargins(0, 0, 0, 0)
-            f.setHorizontalSpacing(10)
-            f.setVerticalSpacing(8)
-            f.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-            f.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
-            return f
+        self.btn_start = QPushButton("开始录制")
+        self.btn_start.setObjectName("BigButton")
+        self.btn_start.setMinimumHeight(50)
+        self.btn_start.setCursor(Qt.PointingHandCursor)
+        self.btn_start.clicked.connect(self.start_recording)
+        left_col.addWidget(self.btn_start)
 
+        self.btn_stop = QPushButton("停止录制")
+        self.btn_stop.setObjectName("GhostButton")
+        self.btn_stop.setEnabled(False)
+        self.btn_stop.clicked.connect(self.stop_recording)
+        left_col.addWidget(self.btn_stop)
+        body.addLayout(left_col)
+
+    def _build_basic_settings(self, left):
+        """构建引擎、分辨率、输出格式、音频与平滑补帧设置。"""
         # 录制引擎
         self.engine_combo = QComboBox()
         self.engine_combo.addItem("scrcpy 内嵌（推荐，可录内部音频）", "scrcpy")
@@ -165,7 +188,7 @@ class RecordPage(BasePage):
         self.fmt_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.fmt_combo.currentIndexChanged.connect(self.update_name_preview)
 
-        form = _form()
+        form = self._form()
         form.addRow(self._lbl("录制引擎"), self.engine_combo)
         form.addRow(self._lbl("分辨率"), self.size_combo)
         form.addRow(self._lbl("输出格式"), self.fmt_combo)
@@ -202,12 +225,13 @@ class RecordPage(BasePage):
         self.audio_hint.setWordWrap(True)
         self.audio_hint.setVisible(False)
         left.add(self.audio_hint)
-
+    def _build_advanced_settings(self, left):
+        """构建高级设置折叠区（码率/路径/命名/定时/时长/合并/CFR）。"""
         # ---- 高级设置：码率 / 路径 / 命名 / 定时 / 时长 / 合并 / CFR ----
         self.adv = CollapsibleSection("高级设置（码率 · 保存路径 · 命名 · 定时 · 时长）")
         left.add(self.adv)
 
-        aform = _form()
+        aform = self._form()
         brow = QHBoxLayout()
         brow.setSpacing(6)
         self.bitrate_spin = QSpinBox()
@@ -251,6 +275,11 @@ class RecordPage(BasePage):
         self.name_hint.setObjectName("Hint")
         self.adv.add(self.name_hint)
 
+        self._build_schedule_rows()
+        self._build_duration_options()
+
+    def _build_schedule_rows(self):
+        """构建定时录制方式及延迟/每日/指定时间行。"""
         self.adv.add(hline())
 
         self.adv.add(self._lbl("定时录制"))
@@ -329,7 +358,8 @@ class RecordPage(BasePage):
         erow.addWidget(self.end_lbl)
         erow.addWidget(self.end_picker, 1)
         self.adv.add(self.end_row)
-
+    def _build_duration_options(self):
+        """构建录制时长、分段合并与 CFR 规整选项。"""
         self.adv.add(self._lbl("录制时长（倒计时结束自动停止）"))
         durrow = QHBoxLayout()
         durrow.setSpacing(6)
@@ -365,21 +395,8 @@ class RecordPage(BasePage):
             "与 PotPlayer 的部分渲染路径会因此判为卡顿；规整只改时间表，不重新编码、画质不变。")
         self.adv.add(self.chk_cfr)
 
-        self.btn_start = QPushButton("开始录制")
-        self.btn_start.setObjectName("BigButton")
-        self.btn_start.setMinimumHeight(50)
-        self.btn_start.setCursor(Qt.PointingHandCursor)
-        self.btn_start.clicked.connect(self.start_recording)
-        left_col.addWidget(self.btn_start)
-
-        self.btn_stop = QPushButton("停止录制")
-        self.btn_stop.setObjectName("GhostButton")
-        self.btn_stop.setEnabled(False)
-        self.btn_stop.clicked.connect(self.stop_recording)
-        left_col.addWidget(self.btn_stop)
-
-        body.addLayout(left_col)
-
+    def _build_right(self, body):
+        """构建右侧状态卡 + 可拖拽分隔的预览/历史区。"""
         # ---------------- 右：状态（置顶）+ 预览 + 历史 ----------------
         right_wrap = QWidget()
         rlay = QVBoxLayout(right_wrap)
@@ -412,7 +429,18 @@ class RecordPage(BasePage):
         self.progress.setVisible(False)
         right.add(self.progress)
         rlay.addWidget(right)
+        split = QSplitter(Qt.Vertical)
+        split.setChildrenCollapsible(False)
+        split.setHandleWidth(6)
+        self._build_preview_card(split)
+        self._build_history_card(split)
+        split.setStretchFactor(0, 3)
+        split.setStretchFactor(1, 2)
+        rlay.addWidget(split, 1)
+        body.addWidget(right_wrap, 1)
 
+    def _build_preview_card(self, split):
+        """构建录制预览卡与自动刷新开关。"""
         prev_card = Card("录制预览")
         prev_card.v.setContentsMargins(14, 10, 14, 10)
         prev_card.v.setSpacing(6)
@@ -438,7 +466,10 @@ class RecordPage(BasePage):
         prow.addWidget(self.chk_preview)
         prow.addWidget(self.btn_preview)
         prev_card.add_layout(prow)
+        split.addWidget(prev_card)
 
+    def _build_history_card(self, split):
+        """构建录制成果历史表与视频提示。"""
         hist = Card("录制成果历史")
         hist.v.setContentsMargins(14, 10, 14, 10)
         hist.v.setSpacing(6)
@@ -466,18 +497,10 @@ class RecordPage(BasePage):
         self.video_hint.setWordWrap(True)
         self.video_hint.setMaximumHeight(34)
         hist.add(self.video_hint)
-
-        # 预览与历史用可拖拽分隔条：小窗口自动压缩表格，大窗口可拉高任意一块
-        split = QSplitter(Qt.Vertical)
-        split.setChildrenCollapsible(False)
-        split.setHandleWidth(6)
-        split.addWidget(prev_card)
         split.addWidget(hist)
-        split.setStretchFactor(0, 3)
-        split.setStretchFactor(1, 2)
-        rlay.addWidget(split, 1)
-        body.addWidget(right_wrap, 1)
 
+    def _init_timers(self):
+        """初始化预览定时器并同步定时设置与文件名预览。"""
         self._preview_timer = QTimer(self)
         self._preview_timer.setInterval(2000)
         self._preview_timer.timeout.connect(self._refresh_preview)

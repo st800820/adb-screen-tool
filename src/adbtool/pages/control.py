@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, QRunnable, QThreadPool, QSize
 from PySide6.QtGui import QColor
+from adbtool.ui.confirm import danger_confirm
 from PySide6.QtWidgets import (
     QWidget, QLabel, QPushButton, QLineEdit, QSpinBox, QComboBox, QCheckBox,
     QVBoxLayout, QHBoxLayout, QGridLayout, QTableWidget, QTableWidgetItem,
@@ -687,10 +688,8 @@ class ControlPage(ControlScriptMixin, BasePage):
         pkg = self._current_pkg()
         if not pkg or not self.require_device():
             return
-        if QMessageBox.warning(
-                self, "确认清理数据",
-                f"将清除 {pkg} 的全部本地数据（不可恢复）。\n\n确定继续？",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+        if danger_confirm(self, "确认清理数据", f"将清除 {pkg} 的全部本地数据（不可恢复）。\n\n确定继续？",
+                           tag="pages.control", action="确认清理数据") != QMessageBox.Yes:
             return
 
         def job():
@@ -813,10 +812,8 @@ class ControlPage(ControlScriptMixin, BasePage):
     def _uninstall(self, pkg):
         if not self.require_device():
             return
-        if QMessageBox.warning(
-                self, "确认卸载",
-                f"确认卸载 {pkg}？\n该应用的本地数据将一并删除，且不可恢复。",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+        if danger_confirm(self, "确认卸载", f"确认卸载 {pkg}？\n该应用的本地数据将一并删除，且不可恢复。",
+                           tag="pages.control", action="确认卸载") != QMessageBox.Yes:
             return
 
         def job():

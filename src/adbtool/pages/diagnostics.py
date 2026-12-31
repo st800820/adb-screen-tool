@@ -13,6 +13,7 @@ import datetime
 
 from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, Signal
+from adbtool.ui.confirm import danger_confirm
 from PySide6.QtWidgets import (
     QWidget, QLabel, QPushButton, QLineEdit, QComboBox, QCheckBox, QVBoxLayout, QHBoxLayout,
     QListWidget, QListWidgetItem, QPlainTextEdit, QFileDialog, QMessageBox, QTabWidget,
@@ -43,6 +44,15 @@ class DiagnosticsPage(BasePage):
 
     def __init__(self, main):
         super().__init__(main)
+        self._init_state()
+        root = add_page_header(self, "诊断采集", "Diagnostics")
+        self._build_header_actions()
+        self._build_top_bar(root)
+        self._build_tabs(root)
+        self._init_timers()
+
+    def _init_state(self):
+        """初始化采集进程与会话状态。"""
         self.line_signal.connect(self._append_line)
         self.proc = None
         self.cap_proc = None
@@ -57,8 +67,8 @@ class DiagnosticsPage(BasePage):
         self._start_ts = None
         self._log_file = None
         self._model_cache = ""
-
-        root = add_page_header(self, "诊断采集", "Diagnostics")
+    def _build_header_actions(self):
+        """构建页头操作按钮。"""
         hdr = self._page_header
         self.btn_open = QPushButton("打开会话目录")
         self.btn_open.setObjectName("GhostButton")
@@ -72,7 +82,8 @@ class DiagnosticsPage(BasePage):
         self.btn_report.setObjectName("PrimaryButton")
         self.btn_report.clicked.connect(self.export_report)
         hdr.add_action(self.btn_report)
-
+    def _build_top_bar(self, root):
+        """构建顶部采集控制条与状态提示。"""
         # ---- 顶部采集控制条（无标题卡，省一行高度） ----
         top = Card()
         top.v.setContentsMargins(14, 10, 14, 10)
@@ -132,23 +143,33 @@ class DiagnosticsPage(BasePage):
         self.status.setWordWrap(True)
         top.add(self.status)
         root.addWidget(top)
-
+    def _build_tabs(self, root):
+        """构建 6 个诊断 Tab。"""
         # ---- 主 Tab：实时日志 / 终端 / 会话与报告 / 应用调试 / 网络抓包 / 存储与固件 ----
         self.log_tabs = QTabWidget()
         self.log_tabs.setObjectName("FlatTabs")
         self.log_tabs.setDocumentMode(True)
         self.log_tabs.tabBar().setDrawBase(False)
         root.addWidget(self.log_tabs, 1)
+        self._build_log_tab()
+        self._build_term_tab()
+        self._build_session_tab()
+        self._build_debug_tab()
+        self._build_capture_tab()
+        self._build_emmc_tab()
 
-        def _tab():
-            w = QWidget()
-            lay = QVBoxLayout(w)
-            lay.setContentsMargins(0, 8, 0, 0)
-            lay.setSpacing(8)
-            return w, lay
+    @staticmethod
+    def _tab():
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 8, 0, 0)
+        lay.setSpacing(8)
+        return w, lay
 
+    def _build_log_tab(self):
+        """构建「实时日志」Tab。"""
         # 1) 实时日志
-        t_log, log_lay = _tab()
+        t_log, log_lay = self._tab()
         self.lbl_live = QLabel("等待开始…")
         self.lbl_live.setObjectName("Hint")
         log_lay.addWidget(self.lbl_live)
@@ -161,8 +182,11 @@ class DiagnosticsPage(BasePage):
         log_lay.addWidget(self.log_view, 1)
         self.log_tabs.addTab(t_log, "实时日志")
 
+
+    def _build_term_tab(self):
+        """构建「终端」Tab。"""
         # 2) 终端
-        t_term, term_lay = _tab()
+        t_term, term_lay = self._tab()
         trow = QHBoxLayout()
         self.cmd_edit = QLineEdit()
         self.cmd_edit.setObjectName("FieldInput")
@@ -180,8 +204,11 @@ class DiagnosticsPage(BasePage):
         term_lay.addWidget(self.term_view, 1)
         self.log_tabs.addTab(t_term, "终端")
 
+
+    def _build_session_tab(self):
+        """构建「会话与报告」Tab。"""
         # 3) 会话与报告（会话信息 + 历史会话 并排）
-        t_sess, sess_lay = _tab()
+        t_sess, sess_lay = self._tab()
         srow = QHBoxLayout()
         srow.setSpacing(12)
 
@@ -224,8 +251,11 @@ class DiagnosticsPage(BasePage):
         sess_lay.addLayout(srow, 1)
         self.log_tabs.addTab(t_sess, "会话与报告")
 
+
+    def _build_debug_tab(self):
+        """构建「应用调试」Tab。"""
         # 4) 应用调试
-        t_dbg, dbg_lay = _tab()
+        t_dbg, dbg_lay = self._tab()
         dbg = Card("应用调试信息")
         dbg.add(self._hint("针对某个已安装应用，一次抓齐：包信息摘要、内存占用、进程状态、"
                            "该应用的日志与崩溃堆栈（结果写入当前会话目录）。"))
@@ -252,8 +282,11 @@ class DiagnosticsPage(BasePage):
         dbg_lay.addStretch(1)
         self.log_tabs.addTab(t_dbg, "应用调试")
 
+
+    def _build_capture_tab(self):
+        """构建「网络抓包」Tab。"""
         # 5) 网络抓包
-        t_cap, cap_lay = _tab()
+        t_cap, cap_lay = self._tab()
         cap = Card("网络抓包")
         cap.add(self._hint("用设备端 tcpdump 抓真实流量，保存为 pcap（可用 Wireshark 打开）。"
                            "需要设备已 root 且自带 tcpdump；未 root 时抓包会被系统拒绝。"))
@@ -276,8 +309,11 @@ class DiagnosticsPage(BasePage):
         cap_lay.addStretch(1)
         self.log_tabs.addTab(t_cap, "网络抓包")
 
+
+    def _build_emmc_tab(self):
+        """构建「存储与固件」Tab。"""
         # 6) 存储健康 / 固件备份（对标开心电视助手，需 root）
-        t_emmc, emmc_lay = _tab()
+        t_emmc, emmc_lay = self._tab()
         emmc = Card("存储健康 / 固件备份（需 root）")
         emmc.add(self._hint(
             "存储健康读取 eMMC 寿命/容量/CID（UFS 设备不支持）；固件备份用 dd 导出"
@@ -318,6 +354,8 @@ class DiagnosticsPage(BasePage):
         emmc_lay.addStretch(1)
         self.log_tabs.addTab(t_emmc, "存储与固件")
 
+    def _init_timers(self):
+        """初始化 1 秒刷新定时器并加载历史与应用列表。"""
         self.timer = QTimer(self)
         self.timer.setInterval(1000)
         self.timer.timeout.connect(self._tick)
@@ -1048,11 +1086,9 @@ class DiagnosticsPage(BasePage):
             self.lbl_backup.setText("请先「扫描分区」并选择要备份的分区。")
             return
         name, dev, mb = data
-        if QMessageBox.warning(
-                self, "确认备份分区",
-                f"将用 dd 读取 {dev}（{name}，约 {mb} MB）并保存到电脑。\n"
+        if danger_confirm(self, "确认备份分区", f"将用 dd 读取 {dev}（{name}，约 {mb} MB）并保存到电脑。\n"
                 "读取过程只读不写、不会改动设备；大分区可能耗时数分钟。继续？",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                           tag="pages.diagnostics", action="确认备份分区") != QMessageBox.Yes:
             return
         out_dir = self.main.save_dir() / "firmware_backup" / \
             sanitize_filename(self.main.serial or "device")

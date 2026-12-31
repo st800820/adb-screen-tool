@@ -1209,3 +1209,12 @@ v1.18.1 / v1.18.2 / v1.18.3 / v1.19.0 均未推送（无 GitHub 凭据），`too
 6. **心跳自动重连一次**：`AdbClient.is_online` 5 s 超时；30 s 心跳，离线自动尝试重连一次后停止（避免后台反复重试），手动断开/渲染模式/关闭 `auto_reconnect` 时不触发，恢复在线后重置计数。
 7. **验证**：132/132 单测、ruff 0 错、except 审计 0 违规、28 张渲染；113 真机专项 9/9、端到端 44/44；exe `output/ADB_Screen_Tool_v1.22.0.exe`（55.8 MB）全项冒烟通过。**限制**：113 与 USB 小米未 root，dd 真机备份待 root 设备复验。
 8. **发布与 CI**：沿用既有 classic PAT 通过 stdin 管道注入一次发布（功能提交 `18f08281`，129 文件：复用 92、新上传 37；Release 504889834 / 资产 digest `sha256:5db901f5…48d76` 与本地一致）；CI run 52898820621 success（含 except 审计、132 单测、28 渲染、打包与 `--ffmpeg-test`），main+tag 同 sha 只跑 1 套。推送前用 `temp/v122_ci/simrepo` 按远端路径模拟检出跑全量检查。
+8. **发布与 CI**：沿用既有 classic PAT 通过 stdin 管道注入一次发布（功能提交 `18f08281`，129 文件：复用 92、新上传 37；Release 504889834 / 资产 digest `sha256:5db901f5…48d76` 与本地一致）；CI run 52898820621 success（含 except 审计、132 单测、28 渲染、打包与 `--ffmpeg-test`），main+tag 同 sha 只跑 1 套。推送前用 `temp/v122_ci/simrepo` 按远端路径模拟检出跑全量检查；最终文档同步提交 `b61a7aae`，CI run 52899706419 success。
+
+## D-084　v1.23.0 工程健康第二轮与 root 真机闭环（2026-12-31）
+
+1. **dd 备份必须显式 serial**：`AdbClient.pull` 增加 `serial` 参数（与 `push` 对齐），`StoragePage.backup_selected` 显式传 serial，避免多设备下依赖隐式 `self.serial`。root 探测保留 `su -c` / `su 0` 双语法（Android 6 toolbox 需 `su 0`）。
+2. **ASCII 暂存路径要稳定且唯一**：`batch_ops.push_file` 原用 TEMP（本机为 WorkDaddy 易清理临时目录）导致 `adb: error: cannot stat` 偶发；统一走 `_ascii_stage_path`（优先 LOCALAPPDATA 下的 ADBScreenTool/tmp）并加 UUID 后缀防并发撞名。
+3. **长 __init__ 拆分行为等价**：`RecordPage.__init__`（429 行）与 `DiagnosticsPage.__init__`（281 行）逐段原样搬为构建方法，`05_record.png` / `09_diagnostics.png` 拆分前后 0 像素差。
+4. **E6 统一危险确认**：13 处 Yes/No 弹窗收敛到 `danger_confirm`（默认否 + 确认写 `[ACTION]` 记录），设置页可查看最近 100 条；`tools/confirm_audit.py` 锁定 0 遗漏。
+5. **验证**：136/136 单测、ruff 0 错、except 审计 0 违规、28 张渲染；`.72` root 真机固件备份 17/17（dtb/frc 2/2 dd+pull+sha256+manifest+远端清理）、端到端 41/44（3 项 `com.bestv.ott` 设备差异）；exe 全项冒烟通过。

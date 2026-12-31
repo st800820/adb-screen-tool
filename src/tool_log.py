@@ -35,16 +35,9 @@ def set_log_path(path):
         _PATH = Path(path) if path else None
 
 
-def log_warn(tag: str, exc, msg: str = ""):
-    """记录一次被捕获的异常；任何情况下都不向外抛异常。"""
+def _append(line: str):
+    """追加一行日志并做 512 KB 截断；任何情况下都不向外抛异常。"""
     try:
-        line = "[%s] %s %s: %s%s\n" % (
-            time.strftime("%Y-%m-%d %H:%M:%S"),
-            str(tag or "app")[:40],
-            type(exc).__name__,
-            str(exc).replace("\r", " ").replace("\n", " ")[:200],
-            (" | " + str(msg)[:120]) if msg else "",
-        )
         path = log_path()
         with _LOCK:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -56,3 +49,37 @@ def log_warn(tag: str, exc, msg: str = ""):
                 f.write(line)
     except Exception:  # intentional: 日志写入失败绝不向外抛错
         pass
+
+
+def log_warn(tag: str, exc, msg: str = ""):
+    """记录一次被捕获的异常；任何情况下都不向外抛异常。"""
+    _append("[%s] %s %s: %s%s\n" % (
+        time.strftime("%Y-%m-%d %H:%M:%S"),
+        str(tag or "app")[:40],
+        type(exc).__name__,
+        str(exc).replace("\r", " ").replace("\n", " ")[:200],
+        (" | " + str(msg)[:120]) if msg else "",
+    ))
+
+
+def log_action(tag: str, action: str, detail: str = ""):
+    """记录一次用户确认的高风险操作（只留标签/动作/截断摘要，不含密码与配对码）。"""
+    _append("[%s] [ACTION] %s %s | %s\n" % (
+        time.strftime("%Y-%m-%d %H:%M:%S"),
+        str(tag or "ui")[:40],
+        " ".join(str(action or "").split())[:80],
+        " ".join(str(detail or "").split())[:160],
+    ))
+
+
+def read_action_log(limit: int = 100):
+    """读取最近若干条操作记录（从新到旧）；文件不存在时返回空列表。"""
+    try:
+        path = log_path()
+        if not path.exists():
+            return []
+        lines = [ln.strip() for ln in path.read_text(
+            encoding="utf-8", errors="replace").splitlines() if "[ACTION]" in ln]
+        return list(reversed(lines[-max(1, limit):]))
+    except Exception:  # intentional: 日志读取失败不影响 UI
+        return []

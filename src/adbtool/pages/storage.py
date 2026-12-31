@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from PySide6.QtCore import Qt, QUrl, QObject, Signal
 from PySide6.QtGui import QDesktopServices, QFont, QTextCursor
+from adbtool.ui.confirm import danger_confirm
 from PySide6.QtWidgets import (
     QLabel, QPushButton, QLineEdit, QCheckBox, QHBoxLayout, QVBoxLayout, QTableWidget,
     QTableWidgetItem, QHeaderView, QFileDialog, QMessageBox, QSplitter, QPlainTextEdit,
@@ -433,7 +434,7 @@ class StoragePage(BasePage):
                                    timeout=dd_timeout)
                     if "error" in out.lower() and "bytes" not in out.lower():
                         raise RuntimeError(f"dd 失败：{out.strip()[:160]}")
-                    rc, o, e = adb.pull(remote, str(local), timeout=1800)
+                    rc, o, e = adb.pull(remote, str(local), timeout=1800, serial=serial)
                     try:
                         adb.shell_on(serial, f"rm -f {remote}", timeout=20)
                     except Exception as exc:
@@ -516,12 +517,10 @@ class StoragePage(BasePage):
             self.lbl_result.setText(
                 f"已拒绝：镜像 {human_size(size)} 大于分区 {name}（{mb} MB），写入会溢出。")
             return
-        if QMessageBox.warning(
-                self, "⚠ 危险操作：写回分区",
-                f"将把\n{img}\n写入设备分区 {name}（{dev}）。\n\n"
+        if danger_confirm(self, "⚠ 危险操作：写回分区", f"将把\n{img}\n写入设备分区 {name}（{dev}）。\n\n"
                 "写错镜像会直接导致设备无法开机，且不可撤销！\n"
                 "确认设备已备份且镜像完全匹配？",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                           tag="pages.storage", action="⚠ 危险操作：写回分区") != QMessageBox.Yes:
             return
         remote = "/sdcard/_adbtool_restore.img"
         self.btn_restore.setEnabled(False)

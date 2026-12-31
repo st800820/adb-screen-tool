@@ -7,6 +7,7 @@ import datetime
 from pathlib import Path
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
+from adbtool.ui.confirm import danger_confirm
 from PySide6.QtWidgets import (
     QApplication, QWidget, QLabel, QPushButton, QLineEdit, QVBoxLayout, QHBoxLayout,
     QListWidget, QListWidgetItem, QTableWidget, QTableWidgetItem, QHeaderView, QFileDialog,
@@ -709,11 +710,9 @@ class FilesPage(BasePage):
             self.main.banner.show_msg("请先选中要删除的设备文件 / 目录", "info")
             return
         name = sel[0].rstrip("/")
-        if QMessageBox.warning(
-                self, "确认删除",
-                f"将从设备删除：\n{self._remote_path().rstrip('/')}/{name}\n"
+        if danger_confirm(self, "确认删除", f"将从设备删除：\n{self._remote_path().rstrip('/')}/{name}\n"
                 "此操作不可恢复，确认继续？",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                           tag="pages.files", action="确认删除") != QMessageBox.Yes:
             return
         try:
             target = self._safe_remote(f"{self._remote_path().rstrip('/')}/{name}")
