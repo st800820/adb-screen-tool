@@ -16,6 +16,7 @@ concurrency:
 
 env:
   PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
   QT_QPA_PLATFORM: offscreen
 
 jobs:
@@ -72,6 +73,10 @@ jobs:
       - name: 冒烟与计算摘要
         shell: pwsh
         run: |
+          # GitHub Windows runner 默认 cp1252 控制台；冻结 exe 输出中文会触发 UnicodeEncodeError
+          [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
+          $env:PYTHONIOENCODING = 'utf-8'
+          $env:PYTHONUTF8 = '1'
           $exe = Get-ChildItem output/ADB_Screen_Tool_v*.exe | Sort-Object LastWriteTime | Select-Object -Last 1
           if (-not $exe) { Write-Error "未找到构建产物"; exit 1 }
           & $exe.FullName --ffmpeg-test
@@ -101,6 +106,11 @@ jobs:
             gh release create $tag --title $tag --notes $notes
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          $asset = "output/$env:EXE_NAME#ADB_Screen_Tool.exe"
-          gh release upload $tag $asset --clobber
+          # 复制成目标资产名后直接上传：避免 PowerShell 下 '路径#资产名' 被 gh 误解析
+          Copy-Item "output/$env:EXE_NAME" "output/ADB_Screen_Tool.exe" -Force
+          gh release upload $tag "output/ADB_Screen_Tool.exe" --clobber
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # 回验 API digest 与本地 SHA-256 一致
+          $digest = (gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" --jq '.assets[] | select(.name=="ADB_Screen_Tool.exe") | .digest')
+          Write-Host "远端资产 digest=$digest 本地 sha256=$env:EXE_SHA256"
+          if ($digest -ne "sha256:$env:EXE_SHA256") { Write-Error "资产 digest 与本地构建不一致"; exit 1 }
