@@ -7,7 +7,7 @@
 
 | 版本 | 关键内容 | 提交 / Release / CI |
 |---|---|---|
-| **v1.25.0（当前）** | 六项 P1 增强：脚本变量/循环重试/文本不存在、批量卸载与 Shell、缓存分项与权限授予撤销、别名收藏、夜间回归、CI 自动发布 | exe `output/ADB_Screen_Tool_v1.25.0.exe` 59,310,728 B / `sha256:1fd6a05e…15d7c`；详见 `docs/20261231_v1.25.0_验收报告.md` |
+| **v1.25.0（当前）** | 六项 P1 增强：脚本变量/循环重试/文本不存在、批量卸载与 Shell、缓存分项与权限授予撤销、别名收藏、夜间回归、CI 自动发布 | `4edc03a9` → `0a35d447` / Release `505152765` / CI `52941090323` success、自动发布 `52941090322` success；exe 59,310,728 B / `sha256:1fd6a05e…15d7c`；详见 `docs/20261231_v1.25.0_验收报告.md` |
 | v1.24.0 | 内嵌 scrcpy server 2.4 → 5.2 灰度升级、双 jar 共存、协议适配、NOTICE 补 Apache-2.0 | 功能提交 `e179ec30`，Release `505085962`，资产 `ADB_Screen_Tool.exe` 59,290,758 B / `sha256:5123375e…63459`，CI `52929487716` success；文档同步提交 `66f34e3f` / CI `52930546920` success |
 | v1.23.0 | 工程健康第二轮、危险确认统一 + 操作记录、`.72` root dd 备份 17/17 | `34308113` / Release `504953025` / CI `52909011797` |
 | v1.22.0 | 交付可信度（14 页脱敏图解）+ 高频运维补齐（备份/清除加速/扫描/5037/心跳） | `18f08281` → `b61a7aae` / Release `504889834` / CI `52899706419` |
@@ -21,7 +21,7 @@
 - **scrcpy 内嵌（v1.24.0）**：只内嵌设备端 server，不含官方桌面客户端；收流/封装/触控均自研 Python。双 jar 共存：`assets/scrcpy-server.jar`（2.4，69,007 B）与 `assets/scrcpy-server-v5.2`（5.2，734,678 B，SHA-256 `24c077cb…e56`）；设备端路径分离，设置 `ADBTOOL_SCRCPY_VERSION=2.4` 一键回退。`src/scrcpy_protocol.py` 单一规格源：2.4 握手 12B、标志位 `bit63=config/bit62=key`；5.2 握手 4B + 12B session 头（**无 payload**，宽高编码在帧头 `ptsAndFlags` 低 32 位与 `size`）、标志位 `bit63=session/bit62=config/bit61=key`；流中旋转重发 session 头须吞掉并更新宽高。
 - **录制与投屏**：`src/scrcpy_record.py` + `src/mp4mux.py`（自研 MP4 封装、CFR/平滑补帧、faststart）+ `src/scrcpy_mirror.py`（ffmpeg 管道解码 → QImage，硬解实跑探测）+ `src/scrcpy_touch.py`（32B 控制消息）；`src/scrcpy_session.py` 以 `session_begin/end` + `exec` 启动 + `pkill -f '[s]cid=<hex>'` 做同设备严格互斥与精确清理。
 - **运维模块**：`src/batch_ops.py`（v1.25 增批量卸载/Shell）、`src/macro_script.py`（v1.25 增 `${var}` 变量/`setvar`/`loop` 循环重试/`text_not_visible`）、`src/clean_boost.py`、`src/adb_service.py`、`src/hwdec.py`、`src/adbtool/core/app_perms.py`（缓存分项与权限命令白名单）、`src/adbtool/core/device_history.py`（别名/收藏）、`src/adbtool/ui/confirm.py`（`danger_confirm` 默认「否」+ `[ACTION]` 操作记录）。
-- **构建与发布**：`build.py` 读 `APP_VERSION` 生成单文件（先落 `temp/dist` 再复制到 `output/`，PyInstaller `--noconfirm` 会清空 distpath）；`temp/platform-tools/` 与 `assets/ffmpeg.exe` 构建时现取。`tools/publish_release.py --token-stdin` 走 Git Data API + Release REST API 绕开 git 传输层代理阻断，凭据仅内存 stdin 注入（严禁落盘/入 argv/入文档）；**v1.25 起 `.github/workflows/release.yml` 用内置 `GITHUB_TOKEN` 在 `v*` tag 推送时自动创建 Release 并上传资产（免 PAT）**；`tools/ci_check.py` 本地等价 CI，`tools/nightly_regression.py` 夜间回归（离线全量 + 真机严格 MP4 校验）；`.github/workflows/ci.yml` 按 `ci-${{ github.sha }}` 去重，`.github/workflows/nightly.yml` 每日北京时间 23:00 跑离线回归。详见 `docs/夜间回归与自动发布.md`。
+- **构建与发布**：`build.py` 读 `APP_VERSION` 生成单文件（先落 `temp/dist` 再复制到 `output/`，PyInstaller `--noconfirm` 会清空 distpath）；`temp/platform-tools/` 与 `assets/ffmpeg.exe` 构建时现取。`tools/publish_release.py --token-stdin` 走 Git Data API + Release REST API 绕开 git 传输层代理阻断，凭据仅内存 stdin 注入（严禁落盘/入 argv/入文档）；**v1.25 起 `.github/workflows/release.yml` 用内置 `GITHUB_TOKEN` 在 `v*` tag 推送时自动创建 Release 并上传资产（免 PAT；runner 默认 cp1252 控制台需设 `PYTHONIOENCODING=utf-8`，`gh release upload` 在 MinTTY 读本地大文件报 Incorrect function，故改用 `publish_release.py --resume-upload` 纯 REST 上传）**；`tools/ci_check.py` 本地等价 CI，`tools/nightly_regression.py` 夜间回归（离线全量 + 真机严格 MP4 校验）；`.github/workflows/ci.yml` 按 `ci-${{ github.sha }}` 去重，`.github/workflows/nightly.yml` 每日北京时间 23:00 跑离线回归。详见 `docs/夜间回归与自动发布.md`。
 
 ## 3. 不可回退的技术决策与坑
 
