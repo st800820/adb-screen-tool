@@ -1197,4 +1197,4 @@ v1.18.1 / v1.18.2 / v1.18.3 / v1.19.0 均未推送（无 GitHub 凭据），`too
 4. **真投屏输入侧禁止 `-fflags nobuffer`**：按 NAL 分包实时喂 pipe:0 时 nobuffer 使 h264 `extract_extradata` 吞掉首个 IDR → `0 frames successfully decoded`（本地按相同分包复现）；仅保留 `-flags low_delay -probesize 32 -analyzeduration 0` 即可低延迟稳定出帧。
 5. **`adb pair` 流程闭环**：地址/6 位码校验 + CLI 入口；正向配对需设备开启无线调试，本轮仅完成输入校验与真实 adb 错误响应验证，不伪造通过。
 6. **验证**：单测 123/123、ruff 0 错、except 审计 0 违规、28 张渲染、真机专项 12/12、exe `--ffmpeg-test / --hwdec-test / --pair / --render / --check --with-record / --scrcpy-test 6 mp4` 全过；产物 `output/ADB_Screen_Tool_v1.21.0.exe` 58,471,200 B / SHA-256 `2795977688F4906D6C16A5BD145954B95E6C34BB22F3723121385E115EDFB658`。
-
+7. **发布与 CI**：沿用既有 classic PAT 一次发布（提交 `da6a4ab5`，109 文件：复用 58、新上传 51；Release 504793277 / 资产 digest `sha256:27959776…EDFB658` 与本地一致）；CI run 52883801172 success（含 except 审计、123 单测、28 渲染、打包与 `--ffmpeg-test`），main+tag 同 sha 只跑 1 套。推送前用 `temp/v121_ci/simrepo` 按远端路径模拟检出跑全量检查。

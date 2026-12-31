@@ -1,6 +1,6 @@
 # HANDOFF — ADB Screen Tool
 
-> 当前版本：v1.21.0（**本地已构建，待发布**：`output/ADB_Screen_Tool_v1.21.0.exe` 58,471,200 字节，SHA-256 `27959776…EDFB658`；上一已发布版本 v1.20.0 = 提交 `af749b58` / Release id 504645682）
+> 当前版本：v1.21.0（**已发布**：提交 `da6a4ab5`，tag/Release `v1.21.0`（Release id 504793277），资产 `ADB_Screen_Tool.exe` 58,471,200 字节，SHA-256 `27959776…EDFB658` 与本地一致；CI run 52883801172 test+build 全绿。本地 exe `output/ADB_Screen_Tool_v1.21.0.exe`）
 > 仓库：https://github.com/st800820/adb-screen-tool  
 > 产品目标：好看、好用、稳定
 
